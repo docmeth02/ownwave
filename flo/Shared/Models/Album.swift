@@ -7,40 +7,20 @@
 
 import Foundation
 
-struct AlbumInfo: Codable {
-  struct SubsonicResponse: Codable {
-    struct AlbumInfo: Codable {
-      let notes: String?
-    }
-
-    let albumInfo: AlbumInfo
-  }
-
-  let subsonicResponse: SubsonicResponse
-
-  enum CodingKeys: String, CodingKey {
-    // FIXME: constants?
-    case subsonicResponse = "subsonic-response"
-  }
-}
-
-struct AlbumShare: Codable {
-  var id: String
-}
-
-struct Album: Codable, Identifiable, Playable {
+struct Album: Codable, Hashable, Identifiable, Playable {
   var id: String = ""
   var name: String = ""
   var albumArtist: String = ""
   var artist: String = ""
   var artistId: String = ""
   var albumArtistId: String = ""
-  var albumCover: String = ""
-  var info: String = ""
   var songs: [Song] = []
   var genre: String = ""
   var minYear: Int = 0
   var explicitStatus: ExplicitStatus = .unknown
+  var starred = false
+  /// The account's rating, 1 to 5; nil or 0 when unrated.
+  var rating: Int?
 
   var isExplicit: Bool {
     if explicitStatus.isExplicit {
@@ -57,11 +37,12 @@ struct Album: Codable, Identifiable, Playable {
     case artist
     case artistId
     case albumArtistId
-    case albumCover
     case genre
     case minYear
     case songs
     case explicitStatus
+    case starred
+    case rating
   }
 
   init(from decoder: any Decoder) throws {
@@ -73,20 +54,14 @@ struct Album: Codable, Identifiable, Playable {
     self.artistId = try container.decodeIfPresent(String.self, forKey: .artistId) ?? ""
     self.albumArtistId = try container.decodeIfPresent(String.self, forKey: .albumArtistId) ?? ""
 
-    // pre BFR compatibility
-    // FIXME(@faultables): fix this in 2.x
-    if let artist = try? container.decode(String.self, forKey: .artist) {
-      self.artist = artist
-    } else {
-      self.artist = self.albumArtist
-    }
-
-    self.albumCover = try container.decodeIfPresent(String.self, forKey: .albumCover) ?? ""
+    self.artist = (try? container.decode(String.self, forKey: .artist)) ?? self.albumArtist
     self.genre = try container.decode(String.self, forKey: .genre)
     self.minYear = try container.decode(Int.self, forKey: .minYear)
     self.songs = try container.decodeIfPresent([Song].self, forKey: .songs) ?? []
     self.explicitStatus = ExplicitStatus(
       from: try container.decodeIfPresent(String.self, forKey: .explicitStatus))
+    self.starred = try container.decodeIfPresent(Bool.self, forKey: .starred) ?? false
+    self.rating = try? container.decodeIfPresent(Int.self, forKey: .rating)
   }
 
   init(
@@ -107,26 +82,15 @@ struct Album: Codable, Identifiable, Playable {
     self.explicitStatus = explicitStatus
   }
 
-  var resolvedArtistId: String {
-    if !albumArtistId.isEmpty {
-      return albumArtistId
-    }
-
-    return artistId
+  init(from playlist: PlaylistEntity) {
+    self.id = playlist.id ?? UUID().uuidString
+    self.name = playlist.name ?? "Unknown Album"
+    self.albumArtist = playlist.albumArtist ?? playlist.artistName ?? "Unknown Artist"
+    self.artist = playlist.artistName ?? "Unknown Artist"
+    self.genre = playlist.genre ?? "Unknown Genre"
+    self.minYear = Int(playlist.minYear)
+    self.explicitStatus = ExplicitStatus(from: playlist.explicitStatus)
   }
-
-  #if os(iOS)
-    init(from playlist: PlaylistEntity) {
-      self.id = playlist.id ?? UUID().uuidString
-      self.name = playlist.name ?? "Unknown Album"
-      self.albumArtist = playlist.albumArtist ?? playlist.artistName ?? "Unknown Artist"
-      self.artist = playlist.artistName ?? "Unknown Artist"
-      self.genre = playlist.genre ?? "Unknown Genre"
-      self.minYear = Int(playlist.minYear)
-      self.albumCover = playlist.albumCover ?? ""
-      self.explicitStatus = ExplicitStatus(from: playlist.explicitStatus)
-    }
-  #endif
 
   init(from playlist: Playlist) {
     self.id = playlist.id
@@ -136,6 +100,5 @@ struct Album: Codable, Identifiable, Playable {
     self.songs = playlist.songs
     self.genre = "\(playlist.comment) by \(playlist.ownerName)"
     self.minYear = 0
-    self.albumCover = ""
   }
 }

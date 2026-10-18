@@ -8,40 +8,281 @@
 import Alamofire
 import Foundation
 
+/// What the server's list of an entity looks like right now: how many items
+/// and when the newest one changed. Equal stamps mean an unchanged list.
+struct LibraryStamp: Codable, Equatable {
+  /// Bumped when cached items gain fields; an older cache is refetched whole.
+  static let currentFormat = 2
+
+  let total: Int?  // nil when the server sent no X-Total-Count
+  let newestUpdatedAt: String?
+  var format: Int? = currentFormat
+}
+
+private struct UpdatedAtOnly: Decodable {
+  let updatedAt: String?
+}
+
+/// A song plus the server's updatedAt, which Song itself neither keeps nor caches.
+struct SongPageItem: Decodable {
+  let song: Song
+  let updatedAt: String?
+
+  private enum Keys: String, CodingKey { case updatedAt }
+
+  init(from decoder: any Decoder) throws {
+    song = try Song(from: decoder)
+    updatedAt = try decoder.container(keyedBy: Keys.self)
+      .decodeIfPresent(String.self, forKey: .updatedAt)
+  }
+}
+
+/// One counted play in the server's log (Navidrome's /api/scrobble).
+struct ScrobbleRow: Decodable, Sendable {
+  let id: Int64
+  /// Nil or empty once the server lost the file; such a play stays unmatched.
+  let mediaFileId: String?
+  /// Unix seconds.
+  let submissionTime: Int64
+}
+
+/// Where a remote song streams from: a server-decided direct play or
+/// transcode (getTranscodeStream).
+struct StreamSource {
+  let endpoint: String
+  let parameters: [String: Any]
+  let suffix: String
+  /// A decided transcode, which starts at the requested offset. A direct play
+  /// starts at 0 and is seeked by the client.
+  let isTranscoded: Bool
+
+  var url: String { subsonicURL(endpoint: endpoint, parameters: parameters) }
+}
+
+/// Why no stream could be set up for a song.
+enum StreamSourceFailure: Error, Equatable {
+  /// The network or the server is away for now; the song itself may be fine.
+  case unavailable
+  /// The server says this song cannot be streamed.
+  case unplayable
+}
+
+/// How a failed transcode decision request is handled.
+enum DecisionFailure: Error, Equatable {
+  /// A hiccup on the way to the server: asked once more, then `.unavailable`.
+  case transient
+  case unavailable
+  case unplayable
+
+  /// Sorts a failed request by its HTTP status (nil without an answer), the
+  /// URL loading error and whether the body carried a Subsonic error.
+  static func classify(status: Int?, error: Error?, subsonicError: Bool) -> DecisionFailure {
+    if subsonicError { return .unplayable }
+    if let status {
+      return [408, 429, 500, 502, 503, 504].contains(status) ? .transient : .unavailable
+    }
+    return ConnectivityMonitor.isConnectionError(error) ? .transient : .unavailable
+  }
+
+  var streamFailure: StreamSourceFailure { self == .unplayable ? .unplayable : .unavailable }
+}
+
+/// A Subsonic URL with the credentials (which start with "?") and the
+/// percent-encoded parameters in its query.
+private func subsonicURL(endpoint: String, parameters: [String: Any]) -> String {
+  let query = parameters.sorted { $0.key < $1.key }
+    .flatMap { URLEncoding.queryString.queryComponents(fromKey: $0.key, value: $0.value) }
+    .map { "\($0)=\($1)" }
+    .joined(separator: "&")
+  return
+    "\(UserDefaultsManager.serverBaseURL)\(endpoint)\(AuthService.shared.sessionSnapshot().subsonicCredentials)&\(query)"
+}
+
 class AlbumService {
   static let shared = AlbumService()
 
-  func buildRemoteStreamUrl(id: String) -> String {
-    let maxBitrate = UserDefaultsManager.maxBitRate
+  // Usable transcode decisions per song and bitrate setting. The Task is
+  // cached so the player, the prefetch and the pre-cache share one request
+  // and its retry. Main actor only.
+  private var transcodeDecisions:
+    [String: (task: Task<Result<TranscodeDecision, DecisionFailure>, Never>, at: Date)] = [:]
+  // The token is signed for 48 hours.
+  private static let decisionLifetime: TimeInterval = 24 * 3600
+  private var logoutObserver: NSObjectProtocol?
 
-    let format =
-      maxBitrate == TranscodingSettings.sourceBitRate
-      ? TranscodingSettings.sourceFormat : TranscodingSettings.targetFormat
-
-    return
-      "\(UserDefaultsManager.serverBaseURL)\(API.SubsonicEndpoint.stream)\(AuthService.shared.getCreds(key: "subsonicToken"))&id=\(id)&maxBitRate=\(maxBitrate)&format=\(format)"
+  private init() {
+    logoutObserver = NotificationCenter.default.addObserver(
+      forName: .didLogout, object: nil, queue: .main
+    ) { [weak self] _ in
+      // A pending request must not retry for the next account.
+      self?.transcodeDecisions.values.forEach { $0.task.cancel() }
+      self?.transcodeDecisions = [:]
+    }
   }
 
-  func getStreamUrl(id: String) -> String {
-    if let localStream = CoreDataManager.shared.getRecordByKey(
-      entity: SongEntity.self, key: \SongEntity.mediaFileId, value: id
-    ).first,
+  // Downloads live in one folder per collection (album or playlist) named by
+  // its id, with files named by media file id, so equal titles or track
+  // numbers can never overwrite each other. Covers are stored once per album
+  // or playlist id.
+  static func downloadPath(collectionId: String, mediaFileId: String, suffix: String) -> String {
+    "Media/\(collectionId)/\(mediaFileId).\(suffix)"
+  }
+
+  static func coverPath(id: String) -> String {
+    "Media/covers/\(id).png"
+  }
+
+  /// The downloaded file for a media id, if one exists on disk. Main thread.
+  func downloadedFileURL(mediaFileId id: String) -> URL? {
+    guard
+      let localStream = CoreDataManager.shared.getRecordByKey(
+        entity: SongEntity.self, key: \SongEntity.mediaFileId, value: id
+      ).first,
       let localPath = localStream.fileURL,
       !localPath.isEmpty,
-      LocalFileManager.shared.fileExists(fileName: localPath),
-      let fileUrl = LocalFileManager.shared.fileURL(for: localPath)
-    {
-      return fileUrl.absoluteString
-    }
+      LocalFileManager.shared.fileExists(fileName: localPath)
+    else { return nil }
 
-    if let cachedUrl = StreamCacheManager.shared.cachedFileURL(mediaFileId: id) {
-      return cachedUrl.absoluteString
-    }
-
-    return buildRemoteStreamUrl(id: id)
+    return LocalFileManager.shared.fileURL(for: localPath)
   }
 
-  func isStarred(songId: String, completion: @escaping (Bool) -> Void) {
+  /// A downloaded or stream-cached copy of the song, if one exists. Main thread.
+  func localFileURL(mediaFileId id: String) -> URL? {
+    downloadedFileURL(mediaFileId: id) ?? StreamCacheManager.shared.cachedFileURL(mediaFileId: id)
+  }
+
+  /// How to stream a song from the server, as the server decides it.
+  /// `offset` (seconds) only applies to a transcode.
+  @MainActor func resolveStreamSource(songId: String, originalSuffix: String?, offset: Int) async
+    -> Result<StreamSource, StreamSourceFailure>
+  {
+    let kbps = Int(UserDefaultsManager.maxBitRate) ?? 0
+    // Asked even while the monitor says the server is away: its verdict can
+    // be stale, and the request is bounded.
+    switch await transcodeDecision(songId: songId, kbps: kbps) {
+    case .failure(let failure):
+      return .failure(failure.streamFailure)
+    case .success(let decision):
+      guard
+        let source = Self.streamSource(
+          decision, songId: songId, originalSuffix: originalSuffix, offset: offset)
+      else { return .failure(.unplayable) }
+      return .success(source)
+    }
+  }
+
+  /// Asks for the next song's decision ahead of time. Main thread.
+  func prefetchTranscodeDecision(songId: String) {
+    guard ConnectivityMonitor.shared.isServerReachable, localFileURL(mediaFileId: songId) == nil
+    else { return }
+    let kbps = Int(UserDefaultsManager.maxBitRate) ?? 0
+    Task { @MainActor in _ = await transcodeDecision(songId: songId, kbps: kbps) }
+  }
+
+  /// Drops a song's decision, whose token the server may no longer accept.
+  /// Main thread.
+  func forgetTranscodeDecision(songId: String) {
+    transcodeDecisions = transcodeDecisions.filter { !$0.key.hasPrefix("\(songId)_") }
+  }
+
+  private static func rawSuffix(_ originalSuffix: String?) -> String {
+    (originalSuffix?.isEmpty == false) ? originalSuffix! : TranscodingSettings.sourceFormat
+  }
+
+  /// The stream a decision allows, the original file first; nil when it
+  /// allows none.
+  private static func streamSource(
+    _ decision: TranscodeDecision, songId: String, originalSuffix: String?, offset: Int
+  ) -> StreamSource? {
+    guard let token = decision.transcodeParams, !token.isEmpty else { return nil }
+    // Never estimateContentLength: the estimate ignores the offset.
+    var parameters: [String: Any] = [
+      "mediaId": songId, "mediaType": "song", "transcodeParams": token,
+    ]
+    if decision.canDirectPlay == true {
+      return StreamSource(
+        endpoint: API.SubsonicEndpoint.getTranscodeStream, parameters: parameters,
+        suffix: decision.sourceStream?.container ?? rawSuffix(originalSuffix),
+        isTranscoded: false)
+    }
+    guard decision.canTranscode == true, let stream = decision.transcodeStream else { return nil }
+    if offset > 0 { parameters["offset"] = offset }
+    return StreamSource(
+      endpoint: API.SubsonicEndpoint.getTranscodeStream, parameters: parameters,
+      suffix: stream.container ?? TranscodingSettings.targetFormat, isTranscoded: true)
+  }
+
+  @MainActor private func transcodeDecision(songId: String, kbps: Int) async
+    -> Result<TranscodeDecision, DecisionFailure>
+  {
+    guard !songId.isEmpty else { return .failure(.unplayable) }
+    let key = "\(songId)_\(kbps)"
+
+    if let cached = transcodeDecisions[key],
+      Date().timeIntervalSince(cached.at) < Self.decisionLifetime
+    {
+      return await cached.task.value
+    }
+
+    let task = Task { () -> Result<TranscodeDecision, DecisionFailure> in
+      let first = await self.fetchTranscodeDecision(songId: songId, kbps: kbps)
+      guard case .failure(.transient) = first else { return first }
+      // Once more after a short pause, unless a logout cancelled the task.
+      guard (try? await Task.sleep(for: .seconds(1))) != nil else { return first }
+      RequestLog.shared.note("transcode decision retry \(songId)")
+      return await self.fetchTranscodeDecision(songId: songId, kbps: kbps)
+    }
+    transcodeDecisions[key] = (task, Date())
+    let result = await task.value
+    // A failed request is asked again next time.
+    if case .failure = result, transcodeDecisions[key]?.task == task {
+      transcodeDecisions[key] = nil
+    }
+    return result
+  }
+
+  /// One decision request of at most 10 s. A decision that allows no stream
+  /// counts as `.unplayable`.
+  @MainActor private func fetchTranscodeDecision(songId: String, kbps: Int) async
+    -> Result<TranscodeDecision, DecisionFailure>
+  {
+    let url = subsonicURL(
+      endpoint: API.SubsonicEndpoint.getTranscodeDecision,
+      parameters: ["mediaId": songId, "mediaType": "song"])
+
+    let response = await APIManager.shared.session.request(
+      url, method: .post, parameters: TranscodeClientInfo(maxBitRateKbps: kbps),
+      encoder: JSONParameterEncoder.default, requestModifier: { $0.timeoutInterval = 10 }
+    )
+    .validate(statusCode: 200..<300)
+    .serializingDecodable(TranscodeDecisionResponse.self).response
+
+    let underlyingError = response.error?.underlyingError
+    ConnectivityMonitor.shared.record(response: response.response, error: underlyingError)
+
+    let subsonicError = response.value?.subsonicResponse.error
+    if let error = subsonicError {
+      // A failed decision (ffprobe on a damaged file, a database hiccup)
+      // concerns this song only.
+      debugLog("transcode decision for \(songId) failed: \(error.code) \(error.message ?? "")")
+    }
+    guard let decision = response.value?.subsonicResponse.data, subsonicError == nil else {
+      return .failure(
+        DecisionFailure.classify(
+          status: response.response?.statusCode, error: underlyingError,
+          subsonicError: subsonicError != nil))
+    }
+    guard
+      Self.streamSource(decision, songId: songId, originalSuffix: nil, offset: 0) != nil
+    else {
+      debugLog("transcode decision for \(songId) allows no stream: \(decision.errorReason ?? "")")
+      return .failure(.unplayable)
+    }
+    return .success(decision)
+  }
+
+  /// Whether the server has the song starred; nil when it could not tell.
+  func isStarred(songId: String, completion: @escaping (Bool?) -> Void) {
     let params: [String: Any] = [
       "_start": 0, "_end": 1, "id": songId,
     ]
@@ -52,208 +293,167 @@ class AlbumService {
       case .success(let songs):
         completion(songs.first?.starred ?? false)
       case .failure:
-        completion(false)
+        completion(nil)
       }
     }
   }
 
-  func starSong(id: String, completion: @escaping (Bool) -> Void) {
-    let url =
-      "\(UserDefaultsManager.serverBaseURL)\(API.SubsonicEndpoint.star)\(AuthService.shared.getCreds(key: "subsonicToken"))&id=\(id)"
-
-    APIManager.shared.session.request(url)
-      .validate(statusCode: 200..<300)
-      .response { response in
-        completion(response.error == nil)
-      }
+  /// Stars a song, album or artist; Navidrome takes all three as `id`.
+  func star(id: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    APIManager.shared.SubsonicActionRequest(
+      endpoint: API.SubsonicEndpoint.star, parameters: ["id": id], completion: completion)
   }
 
-  func unstarSong(id: String, completion: @escaping (Bool) -> Void) {
-    let url =
-      "\(UserDefaultsManager.serverBaseURL)\(API.SubsonicEndpoint.unstar)\(AuthService.shared.getCreds(key: "subsonicToken"))&id=\(id)"
+  func unstar(id: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    APIManager.shared.SubsonicActionRequest(
+      endpoint: API.SubsonicEndpoint.unstar, parameters: ["id": id], completion: completion)
+  }
 
-    APIManager.shared.session.request(url)
-      .validate(statusCode: 200..<300)
-      .response { response in
-        completion(response.error == nil)
-      }
+  /// Rates a song, album or artist 1 to 5; 0 removes its rating. Navidrome
+  /// takes all three as `id`.
+  func setRating(id: String, rating: Int, completion: @escaping (Result<Void, Error>) -> Void) {
+    APIManager.shared.SubsonicActionRequest(
+      endpoint: API.SubsonicEndpoint.setRating, parameters: ["id": id, "rating": rating],
+      completion: completion)
+  }
+
+  /// Every song the account rated, with its rating.
+  func getRatedSongs(completion: @escaping (Result<[Song], Error>) -> Void) {
+    ndList(API.NDEndpoint.getSong, ["has_rating": "true", "_start": 0, "_end": 0], completion)
+  }
+
+  /// Every album the account rated, with its rating.
+  func getRatedAlbums(completion: @escaping (Result<[Album], Error>) -> Void) {
+    ndList(API.NDEndpoint.getAlbum, ["has_rating": "true", "_start": 0, "_end": 0], completion)
+  }
+
+  /// Every artist the account rated, with its rating.
+  func getRatedArtists(completion: @escaping (Result<[Artist], Error>) -> Void) {
+    ndList(API.NDEndpoint.getArtists, ["has_rating": "true", "_start": 0, "_end": 0], completion)
   }
 
   func getStarredSongs(completion: @escaping (Result<[Song], Error>) -> Void) {
+    getStarred { completion($0.map(\.songs)) }
+  }
+
+  /// Every liked song, album and artist of the account.
+  func getStarred(
+    completion: @escaping (Result<(songs: [Song], collections: StarredCollections), Error>) -> Void
+  ) {
     APIManager.shared.SubsonicEndpointRequest(
       endpoint: API.SubsonicEndpoint.getStarred2, parameters: nil
     ) {
       (response: DataResponse<Starred2Response, AFError>) in
-      switch response.result {
-      case .success(let starred):
-        completion(.success(starred.songs))
-      case .failure(let error):
-        completion(.failure(error))
-      }
+      completion(response.result.map { ($0.songs, $0.collections) }.mapError { $0 })
     }
   }
 
   func getSongFromAlbum(id: String, completion: @escaping (Result<[Song], Error>) -> Void) {
-    // FIXME: get all songs for now
-    let params: [String: Any] = [
-      "_start": 0, "_end": 0, "_order": "ASC", "_sort": "album", "album_id": id,
-    ]
-
-    APIManager.shared.NDEndpointRequest(endpoint: API.NDEndpoint.getSong, parameters: params) {
-      (response: DataResponse<[Song], AFError>) in
-      switch response.result {
-      case .success(let song):
-        completion(.success(song))
-      case .failure(let error):
-        completion(.failure(error))
-      }
-    }
+    ndList(
+      API.NDEndpoint.getSong,
+      ["_start": 0, "_end": 0, "_order": "ASC", "_sort": "album", "album_id": id], completion)
   }
 
-  func getDownloadedAlbum(completion: @escaping (Result<[Album], Error>) -> Void) {
-    completion(
-      .success(
-        CoreDataManager.shared.getRecordsByEntity(entity: PlaylistEntity.self).map(Album.init)))
+  func downloadedAlbums() -> [Album] {
+    CoreDataManager.shared.getRecordsByEntity(entity: PlaylistEntity.self).map(Album.init)
   }
 
   func getAlbum(completion: @escaping (Result<[Album], Error>) -> Void) {
-    // FIXME: now we fetch all albums. let's see if this will affect performance
-    let params: [String: Any] = ["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"]
-
-    APIManager.shared.NDEndpointRequest(endpoint: API.NDEndpoint.getAlbum, parameters: params) {
-      (response: DataResponse<[Album], AFError>) in
-      switch response.result {
-      case .success(let albums):
-        completion(.success(albums))
-      case .failure(let error):
-        completion(.failure(error))
-      }
-    }
+    ndList(
+      API.NDEndpoint.getAlbum, ["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"],
+      completion)
   }
 
   func getArtists(completion: @escaping (Result<[Artist], Error>) -> Void) {
-    let params: [String: Any] = ["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"]
-
-    APIManager.shared.NDEndpointRequest(endpoint: API.NDEndpoint.getArtists, parameters: params) {
-      (response: DataResponse<[Artist], AFError>) in
-      switch response.result {
-      case .success(let artists):
-        completion(.success(artists))
-      case .failure(let error):
-        completion(.failure(error))
-      }
-    }
+    ndList(
+      API.NDEndpoint.getArtists, ["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"],
+      completion)
   }
 
   func getAlbumsByArtist(id: String, completion: @escaping (Result<[Album], Error>) -> Void) {
-    // TODO: now we fetch all albums. let's see if this will affect performance
-    let params: [String: Any] = [
-      "_start": 0, "_end": 0, "_order": "ASC", "_sort": "max_year desc,date desc", "artist_id": id,
-    ]
-
-    APIManager.shared.NDEndpointRequest(endpoint: API.NDEndpoint.getAlbum, parameters: params) {
-      (response: DataResponse<[Album], AFError>) in
-      switch response.result {
-      case .success(let albums):
-        completion(.success(albums))
-      case .failure(let error):
-        completion(.failure(error))
-      }
-    }
+    ndList(
+      API.NDEndpoint.getAlbum,
+      [
+        "_start": 0, "_end": 0, "_order": "ASC", "_sort": "max_year desc,date desc",
+        "artist_id": id,
+      ], completion)
   }
 
   func getPlaylists(completion: @escaping (Result<[Playlist], Error>) -> Void) {
-    let params: [String: Any] = ["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"]
-
-    APIManager.shared.NDEndpointRequest(endpoint: API.NDEndpoint.getPlaylists, parameters: params) {
-      (response: DataResponse<[Playlist], AFError>) in
-      switch response.result {
-      case .success(let playlists):
-        completion(.success(playlists))
-      case .failure(let error):
-        completion(.failure(error))
-      }
-    }
+    ndList(
+      API.NDEndpoint.getPlaylists, ["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"],
+      completion)
   }
 
-  // FIXME: currently we can't stream from the local (offline) one :)
   func getSongsByPlaylist(id: String, completion: @escaping (Result<[Song], Error>) -> Void) {
-    let params: [String: Any] = [
-      "playlist_id": id, "_start": 0, "_end": 0, "_order": "ASC", "_sort": "id",
-    ]
+    ndList(
+      "\(API.NDEndpoint.getPlaylists)/\(id)/tracks",
+      ["playlist_id": id, "_start": 0, "_end": 0, "_order": "ASC", "_sort": "id"], completion)
+  }
 
-    let endpoint = "\(API.NDEndpoint.getPlaylists)/\(id)/tracks"
+  /// A whole list from Navidrome's own API.
+  private func ndList<T: Decodable>(
+    _ endpoint: String, _ parameters: [String: Any],
+    _ completion: @escaping (Result<[T], Error>) -> Void
+  ) {
+    APIManager.shared.NDEndpointRequest(endpoint: endpoint, parameters: parameters) {
+      (response: DataResponse<[T], AFError>) in
+      completion(response.result.mapError { $0 })
+    }
+  }
 
-    APIManager.shared.NDEndpointRequest(
-      endpoint: endpoint, parameters: params
-    ) {
-      (response: DataResponse<[Song], AFError>) in
+  /// The stamp of the server's `entity` list ("song", "album", ...), from a
+  /// one item request.
+  func getLibraryStamp(
+    entity: String, completion: @escaping (Result<LibraryStamp, Error>) -> Void
+  ) {
+    let params: [String: Any] = ["_start": 0, "_end": 1, "_sort": "updated_at", "_order": "DESC"]
+
+    APIManager.shared.NDEndpointRequest(endpoint: "/api/\(entity)", parameters: params) {
+      (response: DataResponse<[UpdatedAtOnly], AFError>) in
       switch response.result {
-      case .success(let songs):
-        completion(.success(songs))
+      case .success(let items):
+        let total = response.response?.value(forHTTPHeaderField: "X-Total-Count")
+          .flatMap(Int.init)
+        completion(.success(LibraryStamp(total: total, newestUpdatedAt: items.first?.updatedAt)))
       case .failure(let error):
         completion(.failure(error))
       }
     }
   }
 
-  func getAllSongs(completion: @escaping (Result<[Song], Error>) -> Void) {
-    // FIXME: load it all!!!
-    let params: [String: Any] = ["_start": "0", "_end": "0", "_order": "ASC", "_sort": "title"]
-
-    APIManager.shared.NDEndpointRequest(
-      endpoint: API.NDEndpoint.getSong, parameters: params
-    ) {
-      (response: DataResponse<[Song], AFError>) in
-      switch response.result {
-      case .success(let status):
-        completion(.success(status))
-      case .failure(let error):
-        completion(.failure(error))
-      }
-    }
-  }
-
-  func getAlbumInfo(id: String, completion: @escaping (Result<AlbumInfo, Error>) -> Void) {
-    let params: [String: Any] = ["id": id]
-
-    APIManager.shared.SubsonicEndpointRequest(
-      endpoint: API.SubsonicEndpoint.albuminfo, parameters: params
-    ) {
-      (response: DataResponse<AlbumInfo, AFError>) in
-      switch response.result {
-      case .success(let status):
-        completion(.success(status))
-      case .failure(let error):
-        completion(.failure(error))
-      }
-    }
-  }
-
-  func share(
-    albumId: String, description: String, downloadable: Bool,
-    completion: @escaping (Result<AlbumShare, Error>) -> Void
+  /// One page of the song library, most recently changed first.
+  func getSongsPage(
+    start: Int, end: Int, completion: @escaping (Result<[SongPageItem], Error>) -> Void
   ) {
     let params: [String: Any] = [
-      "description": description, "resourceIds": albumId, "downloadable": downloadable,
-      "resourceType": "album",
+      "_start": start, "_end": end, "_sort": "updated_at", "_order": "DESC",
     ]
 
-    APIManager.shared.NDEndpointRequest(
-      endpoint: API.NDEndpoint.shareAlbum, method: .post, parameters: params,
-      encoding: JSONEncoding.default
-    ) {
-      (response: DataResponse<AlbumShare, AFError>) in
+    ndList(API.NDEndpoint.getSong, params, completion)
+  }
+
+  /// One page of the server's play log, highest id first, with the log's size.
+  func getScrobblePage(
+    start: Int, end: Int,
+    completion: @escaping (Result<(rows: [ScrobbleRow], total: Int?), Error>) -> Void
+  ) {
+    let params: [String: Any] = ["_start": start, "_end": end, "_sort": "id", "_order": "DESC"]
+
+    APIManager.shared.NDEndpointRequest(endpoint: API.NDEndpoint.getScrobbles, parameters: params) {
+      (response: DataResponse<[ScrobbleRow], AFError>) in
       switch response.result {
-      case .success(let id):
-        completion(.success(id))
+      case .success(let rows):
+        let total = response.response?.value(forHTTPHeaderField: "X-Total-Count")
+          .flatMap(Int.init)
+        completion(.success((rows, total)))
       case .failure(let error):
         completion(.failure(error))
       }
     }
   }
 
-  func getSongsByAlbumId(albumId: String, limit: Int = 0) -> [Song] {
+  func getSongsByAlbumId(albumId: String) -> [Song] {
     let sortByTrackNumber = NSSortDescriptor(key: "trackNumber", ascending: true)
 
     return CoreDataManager.shared.getRecordByKey(
@@ -302,184 +502,73 @@ class AlbumService {
     }
   }
 
-  func getAlbumCover(
-    artistName: String,
-    albumName: String,
-    albumId: String = "",
-    trackId: String = "",
-    contextName: String? = nil,
-    albumCover: String = ""
-  ) -> String {
-    // If album already has a cover URL/path, use it
-    if !albumCover.isEmpty {
-      if albumCover.hasPrefix("/") {
-        return albumCover
-      } else if albumCover.hasPrefix("http") {
-        return albumCover
-      } else {
-        // Could be a relative path, try to get full path
-        if LocalFileManager.shared.fileExists(fileName: albumCover) {
-          return LocalFileManager.shared.fileURL(for: albumCover)?.path ?? ""
-        }
-      }
-    }
-
-    let target = "Media/\(artistName)/\(albumName)/cover.png"
-    let anotherTarget = "Media/Various Artists/\(albumName)/cover/\(trackId).png"
-    let contextTarget =
-      contextName.map { "Media/Various Artists/\($0)/cover/\(trackId).png" }
-
-    if LocalFileManager.shared.fileExists(fileName: target) {
-      return LocalFileManager.shared.fileURL(for: target)?.path ?? ""
-    } else if let contextTarget, LocalFileManager.shared.fileExists(fileName: contextTarget) {
-      return LocalFileManager.shared.fileURL(for: contextTarget)?.path ?? ""
-    } else if LocalFileManager.shared.fileExists(fileName: anotherTarget) {
-      return LocalFileManager.shared.fileURL(for: anotherTarget)?.path ?? ""
-    } else if let cached = CoverArtCacheManager.shared.cachedFilePath(albumId: albumId) {
-      return cached
-    } else {
-      return
-        "\(UserDefaultsManager.serverBaseURL)\(API.SubsonicEndpoint.coverArt)\(AuthService.shared.getCreds(key: "subsonicToken"))&id=al-\(albumId)&size=300"
-    }
+  /// The album's downloaded cover, if one is on disk.
+  func downloadedCoverPath(albumId: String) -> String? {
+    guard !albumId.isEmpty else { return nil }
+    let path = LocalFileManager.shared.fileURL(for: Self.coverPath(id: albumId)).path
+    return FileManager.default.fileExists(atPath: path) ? path : nil
   }
 
-  func getPlaylistCover(playlistId: String, playlistName: String? = nil) -> String {
-    // Downloaded playlists store their own cover next to their tracks:
-    // Media/Various Artists/<playlist name>/cover.png
-    if let playlistName, !playlistName.isEmpty {
-      let nameTarget = "Media/Various Artists/\(playlistName)/cover.png"
-
-      if LocalFileManager.shared.fileExists(fileName: nameTarget) {
-        return LocalFileManager.shared.fileURL(for: nameTarget)?.path ?? ""
-      }
-    }
-
-    let target = "Media/Various Artists/\(playlistId)/cover.png"
-
-    if LocalFileManager.shared.fileExists(fileName: target) {
-      return LocalFileManager.shared.fileURL(for: target)?.path ?? ""
-    } else if let cached = CoverArtCacheManager.shared.cachedFilePath(albumId: playlistId) {
-      return cached
-    } else {
-      let artId = playlistId.hasPrefix("pl-") ? playlistId : "pl-\(playlistId)"
-      return
-        "\(UserDefaultsManager.serverBaseURL)\(API.SubsonicEndpoint.coverArt)\(AuthService.shared.getCreds(key: "subsonicToken"))&id=\(artId)&size=300"
-    }
+  /// The album's cover: its download, else the cover cache, else the server.
+  func coverURL(albumId: String) -> String {
+    downloadedCoverPath(albumId: albumId)
+      ?? CoverArtCacheManager.shared.cachedFilePath(albumId: albumId)
+      ?? subsonicURL(
+        endpoint: API.SubsonicEndpoint.coverArt,
+        parameters: ["id": "al-\(albumId)", "size": API.coverArtSize])
   }
 
-  func getArtistCover(artistId: String, imageURL: String = "") -> String {
-    if !imageURL.isEmpty {
-      return imageURL
-    }
-
-    return
-      "\(UserDefaultsManager.serverBaseURL)\(API.SubsonicEndpoint.coverArt)\(AuthService.shared.getCreds(key: "subsonicToken"))&id=ar-\(artistId)&size=300"
-  }
-
-  func downloadAlbumCover(
-    artistName: String, albumId: String, albumName: String,
-    completion: @escaping (Result<URL?, Error>) -> Void
+  /// Downloads the cover art `artId` as the stored cover of `id`; without
+  /// `overwrite` a cover already stored stays.
+  func downloadCover(
+    artId: String, as id: String, overwrite: Bool = true,
+    completion: @escaping (Result<URL, Error>) -> Void
   ) {
-    let params: [String: Any] = ["id": "al-\(albumId)", "size": 300]
+    let params: [String: Any] = ["id": artId, "size": API.coverArtSize]
 
     APIManager.shared.SubsonicEndpointDownload(
       endpoint: API.SubsonicEndpoint.coverArt, parameters: params
     ) { result in
       switch result {
       case .success(let tempFile):
-        guard
-          let target = LocalFileManager.shared.documentsDirectory?.appendingPathComponent("Media")
-            .appendingPathComponent(artistName).appendingPathComponent(albumName)
-            .appendingPathComponent("cover.png")
-        else {
-          return
-        }
-        LocalFileManager.shared.moveFile(source: tempFile, target: target, completion: completion)
-      case .failure(let error):
-        completion(.failure(error))
-      }
-    }
-  }
-
-  func downloadAlbumCoverForPlaylist(
-    albumId: String,
-    playlistName: String,
-    trackId: String,
-    completion: @escaping (Result<URL?, Error>) -> Void
-  ) {
-    let params: [String: Any] = ["id": "al-\(albumId)", "size": 300]
-
-    APIManager.shared.SubsonicEndpointDownload(
-      endpoint: API.SubsonicEndpoint.coverArt, parameters: params
-    ) { result in
-      switch result {
-      case .success(let tempFile):
-        guard
-          let target = LocalFileManager.shared.documentsDirectory?.appendingPathComponent("Media")
-            .appendingPathComponent("Various Artists").appendingPathComponent(playlistName)
-            .appendingPathComponent("cover")
-            .appendingPathComponent("\(trackId).png")
-        else {
-          return
-        }
-
         LocalFileManager.shared.moveFile(
-          source: tempFile, target: target, forceOverride: false, completion: completion)
+          source: tempFile, target: LocalFileManager.shared.fileURL(for: Self.coverPath(id: id)),
+          forceOverride: overwrite, completion: completion)
       case .failure(let error):
         completion(.failure(error))
       }
     }
   }
 
-  func downloadPlaylistCover(
-    playlistId: String,
-    playlistName: String,
-    coverArtId: String?,
-    completion: @escaping (Result<URL?, Error>) -> Void
-  ) {
-    let artId = coverArtId ?? (playlistId.hasPrefix("pl-") ? playlistId : "pl-\(playlistId)")
-    let params: [String: Any] = ["id": artId, "size": 300]
-
-    APIManager.shared.SubsonicEndpointDownload(
-      endpoint: API.SubsonicEndpoint.coverArt, parameters: params
-    ) { result in
-      switch result {
-      case .success(let tempFile):
-        guard
-          let target = LocalFileManager.shared.documentsDirectory?.appendingPathComponent("Media")
-            .appendingPathComponent("Various Artists").appendingPathComponent(playlistName)
-            .appendingPathComponent("cover.png")
-        else {
-          return
-        }
-
-        LocalFileManager.shared.moveFile(source: tempFile, target: target, completion: completion)
-      case .failure(let error):
-        completion(.failure(error))
-      }
-    }
-  }
-
+  /// `suffix` and `bitRate` describe the file as downloaded, which may be
+  /// converted from the song's original.
+  /// False when the record could not be saved.
+  @discardableResult
   func saveDownload(
-    albumId: String, albumName: String?, song: Song, status: String, isFromPlaylist: Bool = false,
-    playlistIndex: Int = -1
-  ) {
+    albumId: String, albumName: String?, song: Song, suffix: String, bitRate: Int, status: String,
+    isFromPlaylist: Bool = false, playlistIndex: Int = -1
+  ) -> Bool {
     let songId = isFromPlaylist ? "pl:\(albumId):\(song.mediaFileId)" : song.id
     let position = isFromPlaylist ? Int32(playlistIndex) : Int32(-1)
 
     let checkExistingSong = CoreDataManager.shared.getRecordByKey(
       entity: SongEntity.self, key: \SongEntity.id, value: songId, limit: 1)
 
-    let fileURL =
-      "Media/\(isFromPlaylist ? "Various Artists" : song.artist)/\(albumName ?? "Unknown Albums")/\(Int16(song.trackNumber)) \(song.title).\(song.suffix)"
+    let fileURL = Self.downloadPath(
+      collectionId: albumId, mediaFileId: isFromPlaylist ? song.mediaFileId : song.id,
+      suffix: suffix)
 
     let resolvedAlbumName = !song.albumName.isEmpty ? song.albumName : (albumName ?? "")
 
+    // A download at another bitrate has another suffix; the old file goes.
+    var replacedFile: String?
     if let existingSong = checkExistingSong.first {
-      existingSong.fileURL =
-        "Media/\(isFromPlaylist ? "Various Artists" : song.artist)/\(albumName ?? "Unknown Albums")/\(Int16(song.trackNumber)) \(song.title).\(song.suffix)"
+      if let old = existingSong.fileURL, !old.isEmpty, old != fileURL { replacedFile = old }
+      existingSong.fileURL = fileURL
       existingSong.albumName = resolvedAlbumName
       existingSong.status = status
+      existingSong.suffix = suffix
+      existingSong.bitRate = Int64(bitRate)
       existingSong.position = position
       existingSong.explicitStatus = song.explicitStatus.rawValue
     } else {
@@ -490,11 +579,11 @@ class AlbumService {
       downloadedSong.id = songId
       downloadedSong.title = song.title
       downloadedSong.artistName = song.artist
-      downloadedSong.bitRate = Int64(song.bitRate)
+      downloadedSong.bitRate = Int64(bitRate)
       downloadedSong.sampleRate = Int32(song.sampleRate)
       downloadedSong.discNumber = Int16(song.discNumber)
       downloadedSong.trackNumber = Int16(song.trackNumber)
-      downloadedSong.suffix = song.suffix
+      downloadedSong.suffix = suffix
       downloadedSong.duration = song.duration
       downloadedSong.fileURL = fileURL
       downloadedSong.status = status
@@ -503,11 +592,23 @@ class AlbumService {
       downloadedSong.explicitStatus = song.explicitStatus.rawValue
     }
 
-    CoreDataManager.shared.saveRecord()
+    guard CoreDataManager.shared.saveRecord() else { return false }
+    if let replacedFile {
+      try? FileManager.default.removeItem(at: LocalFileManager.shared.fileURL(for: replacedFile))
+    }
+    return true
+  }
+
+  /// The downloaded collection record for `id`, reused when it exists so a
+  /// repeated download updates it instead of colliding with it.
+  private func collectionEntity(id: String) -> PlaylistEntity {
+    CoreDataManager.shared.getRecordByKey(
+      entity: PlaylistEntity.self, key: \PlaylistEntity.id, value: id, limit: 1
+    ).first ?? PlaylistEntity(context: CoreDataManager.shared.viewContext)
   }
 
   func saveAlbum(_ albumToDownload: Album) {
-    let album = PlaylistEntity(context: CoreDataManager.shared.viewContext)
+    let album = collectionEntity(id: albumToDownload.id)
 
     album.id = albumToDownload.id
     album.name = albumToDownload.name
@@ -521,7 +622,7 @@ class AlbumService {
   }
 
   func savePlaylist(_ playlistToDownload: Playlist) {
-    let playlist = PlaylistEntity(context: CoreDataManager.shared.viewContext)
+    let playlist = collectionEntity(id: playlistToDownload.id)
 
     playlist.id = playlistToDownload.id
     playlist.name = playlistToDownload.name
@@ -531,6 +632,14 @@ class AlbumService {
     playlist.artistName = "Various Artists"
 
     CoreDataManager.shared.saveRecord()
+  }
+
+  /// Media ids of the collection's downloaded songs.
+  func downloadedMediaFileIds(collectionId: String) -> Set<String> {
+    Set(
+      CoreDataManager.shared.getRecordByKey(
+        entity: SongEntity.self, key: \SongEntity.albumId, value: collectionId
+      ).compactMap(\.mediaFileId))
   }
 
   func checkIfAlbumDownloaded(albumID: String) -> Bool {
@@ -546,303 +655,49 @@ class AlbumService {
     }
   }
 
-  // FIXME: refactor later
-  func downloadNew(
-    artistName: String, albumName: String, id: String, bitrate: Int = 0, trackNumber: String,
-    title: String, suffix: String, progressUpdate: ((Double) -> Void)?,
-    completion: @escaping (Result<URL?, Error>) -> Void
-  ) -> DownloadRequest {
-    let params: [String: Any] = ["id": id, "format": "raw", "bitrate": bitrate]
-
-    return APIManager.shared.SubsonicEndpointDownloadNew(
-      endpoint: API.SubsonicEndpoint.download, parameters: params, progressUpdate: progressUpdate
-    ) { result in
-      switch result {
-      case .success(let tempFile):
-        guard
-          let target = LocalFileManager.shared.documentsDirectory?.appendingPathComponent("Media")
-            .appendingPathComponent(artistName).appendingPathComponent(albumName)
-            .appendingPathComponent("\(trackNumber) \(title).\(suffix)")
-        else {
-          return
-        }
-
-        LocalFileManager.shared.moveFile(source: tempFile, target: target, completion: completion)
-      case .failure(let error):
-        completion(.failure(error))
-      }
-    }
+  /// The download of one song for `DownloadSession`: the original file for
+  /// `kbps` 0, else an MP3 the server converts, which has no length.
+  func downloadRequest(mediaFileId: String, kbps: Int) -> URLRequest? {
+    guard !UserDefaultsManager.serverBaseURL.isEmpty else { return nil }
+    let format = kbps > 0 ? TranscodingSettings.targetFormat : TranscodingSettings.sourceFormat
+    let params: [String: Any] = ["id": mediaFileId, "format": format, "bitrate": kbps]
+    return URL(string: subsonicURL(endpoint: API.SubsonicEndpoint.download, parameters: params))
+      .map { URLRequest(url: $0) }
   }
 
-  // FIXME: the parameters are so damn long
-  func download(
-    artistName: String, albumName: String, id: String, bitrate: Int = 0, trackNumber: String,
-    title: String, suffix: String, completion: @escaping (Result<URL?, Error>) -> Void
+  /// Removes a downloaded album or playlist: every song file at its stored
+  /// path, the collection folder and the collection's cover, then its
+  /// records. Records go even when a folder is already missing, so nothing is
+  /// left dangling.
+  func removeDownloadedCollection(
+    id: String, completion: @escaping (Result<Bool, Error>) -> Void
   ) {
-    let params: [String: Any] = ["id": id, "format": "raw", "bitrate": bitrate]
+    // A song still downloading would bring the collection back.
+    DownloadSession.shared.cancel(collectionId: id)
 
-    APIManager.shared.SubsonicEndpointDownload(
-      endpoint: API.SubsonicEndpoint.download, parameters: params
-    ) { result in
-      switch result {
-      case .success(let tempFile):
-        guard
-          let target = LocalFileManager.shared.documentsDirectory?.appendingPathComponent("Media")
-            .appendingPathComponent(artistName).appendingPathComponent(albumName)
-            .appendingPathComponent("\(trackNumber) \(title).\(suffix)")
-        else {
-          return
-        }
+    let songs = CoreDataManager.shared.getRecordByKey(
+      entity: SongEntity.self, key: \SongEntity.albumId, value: id)
 
-        LocalFileManager.shared.moveFile(source: tempFile, target: target, completion: completion)
-      case .failure(let error):
+    var paths = songs.compactMap(\.fileURL).filter { !$0.isEmpty }
+    paths += ["Media/\(id)", Self.coverPath(id: id)]
+
+    for path in paths {
+      let url = LocalFileManager.shared.fileURL(for: path)
+      guard FileManager.default.fileExists(atPath: url.path) else { continue }
+
+      do {
+        try FileManager.default.removeItem(at: url)
+      } catch {
         completion(.failure(error))
+        return
       }
     }
-  }
 
-  func removeDownloadedAlbum(
-    artistName: String, albumId: String, albumName: String,
-    completion: @escaping (Result<Bool, Error>) -> Void
-  ) {
-    let checkExistingAlbum = CoreDataManager.shared.getRecordByKey(
-      entity: PlaylistEntity.self, key: \PlaylistEntity.name, value: albumName, limit: 1)
+    CoreDataManager.shared.deleteRecordByKey(
+      entity: PlaylistEntity.self, key: \PlaylistEntity.id, value: id)
+    CoreDataManager.shared.deleteRecordByKey(
+      entity: SongEntity.self, key: \SongEntity.albumId, value: id)
 
-    if checkExistingAlbum.first != nil {
-      guard
-        let target = LocalFileManager.shared.documentsDirectory?.appendingPathComponent("Media")
-          .appendingPathComponent(artistName).appendingPathComponent(albumName)
-      else { return }
-
-      LocalFileManager.shared.deleteDownloadedAlbum(target: target) { result in
-        switch result {
-        case .success(let success):
-          if success {
-            CoreDataManager.shared.deleteRecordByKey(
-              entity: PlaylistEntity.self, key: \PlaylistEntity.name, value: albumName)
-
-            CoreDataManager.shared.deleteRecordByKey(
-              entity: SongEntity.self, key: \SongEntity.albumId, value: albumId)
-          }
-
-          completion(.success(true))
-        case .failure(let error):
-          completion(.failure(error))
-        }
-      }
-    }
-  }
-
-  func removeDownloadedPlaylist(
-    playlistId: String, playlistName: String,
-    completion: @escaping (Result<Bool, Error>) -> Void
-  ) {
-    let checkExistingAlbum = CoreDataManager.shared.getRecordByKey(
-      entity: PlaylistEntity.self, key: \PlaylistEntity.name, value: playlistName, limit: 1)
-
-    if checkExistingAlbum.first != nil {
-      guard
-        let target = LocalFileManager.shared.documentsDirectory?.appendingPathComponent("Media")
-          .appendingPathComponent("Various Artists").appendingPathComponent(playlistName)
-      else { return }
-
-      LocalFileManager.shared.deleteDownloadedAlbum(target: target) { result in
-        switch result {
-        case .success(let success):
-          if success {
-            CoreDataManager.shared.deleteRecordByKey(
-              entity: PlaylistEntity.self, key: \PlaylistEntity.name, value: playlistName)
-
-            CoreDataManager.shared.deleteRecordByKey(
-              entity: SongEntity.self, key: \SongEntity.albumId, value: playlistId)
-          }
-
-          completion(.success(true))
-        case .failure(let error):
-          completion(.failure(error))
-        }
-      }
-    }
-  }
-
-  // MARK: - Recently Played / Added (Subsonic getAlbumList2)
-
-  func getRecentlyPlayedAlbums(limit: Int = 16, completion: @escaping (Result<[Album], Error>) -> Void) {
-    let params: [String: Any] = ["type": "recent", "size": limit]
-    APIManager.shared.SubsonicEndpointRequest(endpoint: API.SubsonicEndpoint.getAlbumList2, parameters: params) {
-      (response: DataResponse<AlbumList2Response, AFError>) in
-      switch response.result {
-      case .success(let body):
-        completion(.success(body.albums))
-      case .failure(let error):
-        completion(.failure(error))
-      }
-    }
-  }
-
-  func getRecentlyAddedAlbums(limit: Int = 16, completion: @escaping (Result<[Album], Error>) -> Void) {
-    let params: [String: Any] = ["type": "newest", "size": limit]
-    APIManager.shared.SubsonicEndpointRequest(endpoint: API.SubsonicEndpoint.getAlbumList2, parameters: params) {
-      (response: DataResponse<AlbumList2Response, AFError>) in
-      switch response.result {
-      case .success(let body):
-        completion(.success(body.albums))
-      case .failure(let error):
-        completion(.failure(error))
-      }
-    }
-  }
-
-  func getGenres(completion: @escaping (Result<[Genre], Error>) -> Void) {
-    let params: [String: Any] = ["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"]
-    APIManager.shared.NDEndpointRequest(endpoint: API.NDEndpoint.getGenre, parameters: params) {
-      (response: DataResponse<[Genre], AFError>) in
-      switch response.result {
-      case .success(let genres): completion(.success(genres))
-      case .failure(let error): completion(.failure(error))
-      }
-    }
-  }
-
-  func getAlbumsByGenre(genre: String, limit: Int = 16, completion: @escaping (Result<[Album], Error>) -> Void) {
-    let params: [String: Any] = ["type": "byGenre", "genre": genre, "size": limit]
-    APIManager.shared.SubsonicEndpointRequest(endpoint: API.SubsonicEndpoint.getAlbumList2, parameters: params) {
-      (response: DataResponse<AlbumList2Response, AFError>) in
-      switch response.result {
-      case .success(let body): completion(.success(body.albums))
-      case .failure(let error):
-        let fallback: [String: Any] = ["_start": 0, "_end": limit, "_order": "ASC", "_sort": "name", "genre": genre]
-        APIManager.shared.NDEndpointRequest(endpoint: API.NDEndpoint.getAlbum, parameters: fallback) {
-          (fallbackResponse: DataResponse<[Album], AFError>) in
-          switch fallbackResponse.result {
-          case .success(let albums): completion(.success(albums))
-          case .failure: completion(.failure(error))
-          }
-        }
-      }
-    }
-  }
-
-  func removeDownloadedSong(
-    albumId: String, songId: String, completion: @escaping (Result<Bool, Error>) -> Void
-  ) {
-    let checkExistingSong = CoreDataManager.shared.getRecordByKey(
-      entity: SongEntity.self, key: \SongEntity.id, value: songId, limit: 1)
-
-    if let existingSong = checkExistingSong.first {
-      let localFileExist = LocalFileManager.shared.fileExists(fileName: existingSong.fileURL ?? "")
-
-      if localFileExist {
-        LocalFileManager.shared.deleteFile(fileName: existingSong.fileURL ?? "") { result in
-          switch result {
-          case .success(let success):
-            if success {
-              CoreDataManager.shared.deleteRecordByKey(
-                entity: SongEntity.self, key: \SongEntity.id, value: songId)
-            }
-
-            completion(.success(true))
-          case .failure(let error):
-            completion(.failure(error))
-          }
-        }
-      }
-    }
+    completion(.success(true))
   }
 }
-
-// MARK: - Subsonic AlbumList2
-
-struct SubsonicAlbumID3: Codable {
-  let id: String
-  let name: String?
-  let title: String?
-  let artist: String?
-  let albumArtist: String?
-  let coverArt: String?
-  let year: Int?
-  let genre: String?
-  let playCount: Int?
-  let starred: String?
-
-  enum CodingKeys: String, CodingKey {
-    case id, name, title, artist, coverArt, year, genre, playCount, starred
-    case albumArtist
-  }
-
-  func toAlbum() -> Album {
-    let resolvedName = name ?? title ?? "Unknown Album"
-    let resolvedArtist = artist ?? albumArtist ?? "Unknown Artist"
-    let resolvedAlbumArtist = albumArtist ?? artist ?? resolvedArtist
-    return Album(
-      id: id,
-      name: resolvedName,
-      albumArtist: resolvedAlbumArtist,
-      artist: resolvedArtist,
-      songs: [],
-      genre: genre ?? "", 
-      minYear: year ?? 0
-    )
-  }
-}
-
-struct AlbumList2Data: Codable {
-  let album: [SubsonicAlbumID3]?
-}
-
-struct AlbumList2Response: Codable {
-  let subsonicResponse: SubsonicResponse<AlbumList2Data>
-
-  enum CodingKeys: String, CodingKey {
-    case subsonicResponse = "subsonic-response"
-  }
-
-  var albums: [Album] {
-    return subsonicResponse.data?.album?.map { $0.toAlbum() } ?? []
-  }
-}
-
-extension AlbumList2Data: SubsonicResponseData {
-  static var key: String { "albumList2" }
-}
-
-//
-//  Genre.swift
-//  flo
-//
-
-import Foundation
-
-struct Genre: Codable, Identifiable, Hashable {
-  let id: String
-  let name: String
-  let songCount: Int?
-  let albumCount: Int?
-
-  enum CodingKeys: String, CodingKey {
-    case id, name, songCount, albumCount
-  }
-
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    // Navidrome may return id as string or not; handle both
-    if let idStr = try? c.decode(String.self, forKey: .id) {
-      id = idStr
-    } else if let idInt = try? c.decode(Int.self, forKey: .id) {
-      id = String(idInt)
-    } else {
-      id = UUID().uuidString
-    }
-    name = (try? c.decode(String.self, forKey: .name)) ?? "Unknown"
-    songCount = try? c.decode(Int.self, forKey: .songCount)
-    albumCount = try? c.decode(Int.self, forKey: .albumCount)
-  }
-
-  init(id: String = UUID().uuidString, name: String, songCount: Int? = nil, albumCount: Int? = nil) {
-    self.id = id
-    self.name = name
-    self.songCount = songCount
-    self.albumCount = albumCount
-  }
-}
-

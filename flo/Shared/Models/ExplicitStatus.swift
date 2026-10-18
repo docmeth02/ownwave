@@ -24,8 +24,4 @@ enum ExplicitStatus: String, Codable, Hashable {
       self = .unknown
     }
   }
-
-  func annotatedTitle(_ title: String) -> String {
-    isExplicit ? "\(title) 🅴" : title
-  }
 }

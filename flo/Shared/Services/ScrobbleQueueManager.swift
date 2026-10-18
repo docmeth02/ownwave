@@ -1,263 +1,310 @@
+import Combine
 import CoreData
 import Foundation
-import UIKit
+import WatchKit
 
-enum ScrobbleQueueStatus {
-  static let pending = "pending"
-  static let failed = "failed"
-  static let sent = "sent"
+/// What a scrobble needs, copied from the queue entry when the listen
+/// happens: the entry itself can be deleted by the time a failed submission
+/// has to be queued.
+struct ScrobblePayload {
+  let songId: String
+  let listenTime: Date
+  // Logout bumps the outbox generation; a submission that fails afterwards
+  // belongs to the previous account and must not be queued.
+  let accountGeneration: Int
+
+  init?(
+    nowPlaying: QueueEntity,
+    accountGeneration: Int = ScrobbleQueueManager.shared.accountGeneration
+  ) {
+    guard let songId = nowPlaying.id, !songId.isEmpty else { return nil }
+    self.songId = songId
+    self.listenTime = Date()
+    self.accountGeneration = accountGeneration
+  }
 }
 
-final class ScrobbleQueueManager: ObservableObject {
+/// Persistent outbox for scrobble submissions that could not be delivered
+/// right away. Entries are deleted once the server acknowledges them, retried
+/// with a growing delay while the server is unreachable or no login can be
+/// read, and dropped only when the server says they can never succeed.
+final class ScrobbleQueueManager {
   static let shared = ScrobbleQueueManager()
 
-  @Published private(set) var scrobbles: [ScrobbleEntity] = []
-  @Published private(set) var isFlushing = false
-  @Published private(set) var nextRetryAt: Date?
+  /// Submits one listen to the server; the completion may run on any thread.
+  typealias Send = (
+    _ songId: String, _ time: Date, _ completion: @escaping (Result<Void, Error>) -> Void
+  ) -> Void
 
+  private enum Status {
+    static let pending = "pending"
+    static let failed = "failed"
+  }
+
+  private static let initialRetryDelay: TimeInterval = 30
+  private static let maxRetryDelay: TimeInterval = 30 * 60
+
+  private var scrobbles: [ScrobbleEntity] = []
+  private var isFlushing = false
+  private var flushRequested = false
   private var retryTimer: Timer?
-  private let retryInterval: TimeInterval = 30
+  private(set) var retryDelay = initialRetryDelay
+  private var triggers: AnyCancellable?
+  private(set) var accountGeneration = 0
+  // What pendingListens returns, renewed with every reload.
+  private var listens: [(songId: String, at: Date)] = []
+  private let listensLock = NSLock()
 
-  private init() {
-    NotificationCenter.default.addObserver(
-      self, selector: #selector(handleNetworkBecameOnline), name: .networkBecameOnline, object: nil)
-    NotificationCenter.default.addObserver(
-      self, selector: #selector(handleAppBecameActive),
-      name: UIApplication.didBecomeActiveNotification, object: nil)
+  private let store: CoreDataManager
+  private let receipts: ScrobbleReceipts
+  private let accountKey: () -> String?
+  private let send: Send
+  private let canReachServer: () -> Bool
+  private let probeServer: () -> Void
 
-    purgeSent()
+  /// The parameters are for tests; the app uses the shared store, the
+  /// receipts file, AuthService, the server and ConnectivityMonitor. Each
+  /// value `flushTriggers` publishes on the main thread is a chance to
+  /// deliver.
+  init(
+    store: CoreDataManager = .shared,
+    receipts: ScrobbleReceipts = ScrobbleReceipts(),
+    accountKey: @escaping () -> String? = { AuthService.shared.accountKey },
+    send: @escaping Send = { songId, time, completion in
+      FloooService.shared.scrobbleToBuiltinEndpoint(
+        submission: true, songId: songId, time: time, completion: completion)
+    },
+    canReachServer: @escaping () -> Bool = { ConnectivityMonitor.shared.canReachServer },
+    probeServer: @escaping () -> Void = { ConnectivityMonitor.shared.probeServerReachability() },
+    flushTriggers: AnyPublisher<Void, Never> = ScrobbleQueueManager.appAndServerTriggers()
+  ) {
+    self.store = store
+    self.receipts = receipts
+    self.accountKey = accountKey
+    self.send = send
+    self.canReachServer = canReachServer
+    self.probeServer = probeServer
+
     reload()
-
-    if UIApplication.shared.applicationState == .active {
-      flush()
+    // A memory store shows none of the rows the receipts were written for.
+    if !store.isUsingVolatileStore {
+      receipts.keep(rows: Set(scrobbles.map(Self.rowID)))
     }
+
+    triggers = flushTriggers.sink { [weak self] in self?.flush() }
   }
 
-  var pendingCount: Int {
-    scrobbles.filter { $0.status != ScrobbleQueueStatus.sent }.count
+  /// Every return to the app, and every successful probe: ConnectivityMonitor
+  /// probes the server on launch, when the network comes back and on demand.
+  static func appAndServerTriggers() -> AnyPublisher<Void, Never> {
+    NotificationCenter.default.publisher(for: WKApplication.didBecomeActiveNotification)
+      .map { _ in }
+      .merge(
+        with: ConnectivityMonitor.shared.$isServerReachable
+          .filter { $0 }
+          .map { _ in }
+          .receive(on: DispatchQueue.main)
+      )
+      .eraseToAnyPublisher()
   }
 
-  var sentCount: Int {
-    scrobbles.filter { $0.status == ScrobbleQueueStatus.sent }.count
+  /// Submissions waiting for the server. Main thread only.
+  var pendingCount: Int { scrobbles.count }
+
+  /// Counted plays still waiting in the outbox for the current account, as
+  /// (song playback id, listen time). Thread-safe snapshot.
+  func pendingListens() -> [(songId: String, at: Date)] {
+    guard accountKey() != nil else { return [] }
+    return listensLock.withLock { listens }
   }
 
-  func enqueue(nowPlaying: QueueEntity) {
-    guard let songId = nowPlaying.id, !songId.isEmpty else { return }
-
-    let listenTime = Date()
+  func enqueue(_ payload: ScrobblePayload) {
+    guard payload.accountGeneration == accountGeneration else { return }
 
     let isDuplicate = scrobbles.contains { entry in
-      entry.songId == songId
-        && entry.status != ScrobbleQueueStatus.sent
-        && (entry.listenTime.map { abs($0.timeIntervalSince(listenTime)) < 10 } ?? false)
+      entry.songId == payload.songId
+        && (entry.listenTime.map { abs($0.timeIntervalSince(payload.listenTime)) < 10 } ?? false)
     }
 
     guard !isDuplicate else { return }
 
-    let entry = ScrobbleEntity(context: CoreDataManager.shared.viewContext)
+    let entry = ScrobbleEntity(context: store.viewContext)
 
-    entry.songId = songId
-    entry.trackName = nowPlaying.songName
-    entry.artistName = nowPlaying.artistName
-    entry.albumName = nowPlaying.albumName
-    entry.listenTime = listenTime
+    entry.songId = payload.songId
+    entry.listenTime = payload.listenTime
     entry.queuedAt = Date()
-    entry.status = ScrobbleQueueStatus.pending
+    entry.status = Status.pending
 
-    CoreDataManager.shared.saveRecord()
+    guard store.saveRecord() else {
+      // The store failed and dropped the entry; one direct attempt beats
+      // losing the play.
+      send(payload.songId, payload.listenTime) { _ in }
+      return
+    }
     reload()
-    scheduleRetry()
+
+    if canReachServer() {
+      flush()
+    } else {
+      scheduleRetry()
+    }
   }
 
-  func reload() {
-    scrobbles = CoreDataManager.shared.getRecordsByEntity(
+  /// Drops every queued entry, e.g. on logout: they belong to the previous
+  /// account and must not be submitted with the next account's credentials.
+  func clearAll() {
+    accountGeneration += 1
+    cancelRetry()
+    scrobbles.forEach { store.viewContext.delete($0) }
+    // Rows a failed delete brings back keep their receipts.
+    if store.saveRecord() { receipts.removeAll() }
+    reload()
+  }
+
+  private func reload() {
+    scrobbles = store.getRecordsByEntity(
       entity: ScrobbleEntity.self,
       sortDescriptors: [NSSortDescriptor(key: "queuedAt", ascending: true)])
+    let listens = scrobbles.compactMap { entry in
+      entry.songId.flatMap { songId in entry.listenTime.map { (songId: songId, at: $0) } }
+    }
+    listensLock.withLock { self.listens = listens }
   }
 
-  func flush() {
-    guard !isFlushing else { return }
+  private static func rowID(_ entry: ScrobbleEntity) -> String {
+    entry.objectID.uriRepresentation().absoluteString
+  }
 
-    let pending = scrobbles.filter { $0.status != ScrobbleQueueStatus.sent }
+  private func flush() {
+    guard !isFlushing else {
+      // A retry or a listen landing mid-flush must not be lost.
+      flushRequested = true
+      scheduleRetry()
+      return
+    }
 
-    guard !pending.isEmpty else {
+    guard !scrobbles.isEmpty else {
       cancelRetry()
       return
     }
 
-    guard NetworkMonitor.shared.isOnline, NetworkMonitor.shared.isServerReachable else {
+    guard canReachServer() else {
+      // A successful probe comes back through the flush triggers.
+      probeServer()
+      backOff()
+      scheduleRetry()
+      return
+    }
+
+    // Without credentials the server would refuse every listen for good.
+    guard accountKey() != nil else {
+      backOff()
       scheduleRetry()
       return
     }
 
     isFlushing = true
-
-    FloooViewModel.shared.fetchAccountLinkStatus { [weak self] result in
-      guard let self = self else { return }
-
-      switch result {
-      case .success(true):
-        self.submitPending(pending)
-
-      case .success(false):
-        pending.forEach { CoreDataManager.shared.viewContext.delete($0) }
-
-        CoreDataManager.shared.saveRecord()
-
-        self.isFlushing = false
-        self.reload()
-        self.cancelRetry()
-
-      case .failure:
-        self.isFlushing = false
-        self.scheduleRetry()
-      }
-    }
-  }
-
-  func remove(_ entry: ScrobbleEntity) {
-    CoreDataManager.shared.viewContext.delete(entry)
-    CoreDataManager.shared.saveRecord()
-    reload()
-
-    if pendingCount == 0 {
-      cancelRetry()
-    }
-  }
-
-  func retry(_ entry: ScrobbleEntity) {
-    guard entry.status == ScrobbleQueueStatus.failed else { return }
-
-    entry.status = ScrobbleQueueStatus.pending
-    entry.errorReason = nil
-
-    CoreDataManager.shared.saveRecord()
-    reload()
-
-    NetworkMonitor.shared.probeServerReachability()
-    flush()
-  }
-
-  func clearSent() {
-    let sent = scrobbles.filter { $0.status == ScrobbleQueueStatus.sent }
-
-    guard !sent.isEmpty else { return }
-
-    sent.forEach { CoreDataManager.shared.viewContext.delete($0) }
-
-    CoreDataManager.shared.saveRecord()
-    reload()
-  }
-
-  func clearAll() {
-    guard !scrobbles.isEmpty else { return }
-
-    scrobbles.forEach { CoreDataManager.shared.viewContext.delete($0) }
-
-    CoreDataManager.shared.saveRecord()
-    reload()
+    flushRequested = false
+    // A timer firing mid-flush would request a second pass over the same rows.
     cancelRetry()
+    submitPending(scrobbles)
   }
 
   private func submitPending(_ entries: [ScrobbleEntity]) {
     guard let entry = entries.first else {
       isFlushing = false
       reload()
-      cancelRetry()
+      NotificationCenter.default.post(name: .scrobbleOutboxFlushed, object: nil)
+      if scrobbles.isEmpty { retryDelay = Self.initialRetryDelay }
+      // Entries queued during this flush go out now. Rows left over (queued
+      // while the server looked unreachable, or a delete that failed to save)
+      // come back with a growing delay.
+      if flushRequested {
+        flushRequested = false
+        flush()
+      } else if scrobbles.isEmpty {
+        cancelRetry()
+      } else {
+        backOff()
+        scheduleRetry()
+      }
       return
     }
 
     let remaining = Array(entries.dropFirst())
+    // A row one server took is never sent again, to any account.
+    let receipt = ScrobbleReceipts.Receipt(row: Self.rowID(entry))
 
-    guard let songId = entry.songId, !songId.isEmpty else {
-      CoreDataManager.shared.viewContext.delete(entry)
-      CoreDataManager.shared.saveRecord()
+    guard let songId = entry.songId, !songId.isEmpty, !receipts.contains(receipt) else {
+      if delete(entry) { receipts.remove(receipt) }
       submitPending(remaining)
       return
     }
 
-    FloooService.shared.scrobbleToBuiltinEndpoint(
-      submission: true, songId: songId, time: entry.listenTime ?? Date()
-    ) { [weak self] result in
-      guard let self = self else { return }
+    let generation = accountGeneration
+    send(songId, entry.listenTime ?? Date()) { [weak self] result in
+      DispatchQueue.main.async {
+        guard let self = self else { return }
+        // A logout meanwhile deleted the entry; it must not be touched again.
+        guard generation == self.accountGeneration else {
+          self.isFlushing = false
+          return
+        }
 
-      switch result {
-      case .success:
-        entry.status = ScrobbleQueueStatus.sent
-        entry.sentAt = Date()
-        entry.errorReason = nil
+        switch result {
+        case .success:
+          debugLog("queued scrobble delivered: \(songId)")
+          self.receipts.insert(receipt)
+          if self.delete(entry) { self.receipts.remove(receipt) }
+          self.submitPending(remaining)
 
-        CoreDataManager.shared.saveRecord()
+        case .failure(let error) where FloooService.shared.isPermanentFailure(error):
+          self.delete(entry)
+          self.submitPending(remaining)
 
-        self.submitPending(remaining)
-
-      case .failure(let error):
-        if FloooService.shared.shouldQueueOfflineScrobble(error) {
-          entry.status = ScrobbleQueueStatus.failed
-          entry.errorReason = error.localizedDescription
-
-          CoreDataManager.shared.saveRecord()
+        case .failure:
+          entry.status = Status.failed
+          self.store.saveRecord()
 
           self.isFlushing = false
           self.reload()
+          self.backOff()
           self.scheduleRetry()
-        } else {
-          entry.status = ScrobbleQueueStatus.sent
-          entry.sentAt = Date()
-          entry.errorReason = nil
-
-          CoreDataManager.shared.saveRecord()
-
-          self.submitPending(remaining)
         }
       }
     }
   }
 
+  /// Whether the delete saved.
+  @discardableResult
+  private func delete(_ entry: ScrobbleEntity) -> Bool {
+    store.viewContext.delete(entry)
+    return store.saveRecord()
+  }
+
+  /// Schedules the next delivery attempt unless one is already pending, so
+  /// new listens never push an existing retry further out.
   private func scheduleRetry() {
-    cancelRetry()
+    guard retryTimer == nil else { return }
 
-    nextRetryAt = Date().addingTimeInterval(retryInterval)
-
-    retryTimer = Timer.scheduledTimer(withTimeInterval: retryInterval, repeats: false) {
+    retryTimer = Timer.scheduledTimer(withTimeInterval: retryDelay, repeats: false) {
       [weak self] _ in
       DispatchQueue.main.async {
-        guard let self = self else { return }
-        guard NetworkMonitor.shared.isOnline else {
-          self.nextRetryAt = nil
-          return
-        }
-
-        NetworkMonitor.shared.probeServerReachability()
-        self.flush()
+        self?.retryTimer = nil
+        self?.flush()
       }
     }
+  }
+
+  /// After a failed attempt the next one waits twice as long, from 30 seconds
+  /// up to 30 minutes, so an unreachable server does not keep the radio busy.
+  private func backOff() {
+    cancelRetry()
+    retryDelay = min(retryDelay * 2, Self.maxRetryDelay)
   }
 
   private func cancelRetry() {
     retryTimer?.invalidate()
     retryTimer = nil
-    nextRetryAt = nil
-  }
-
-  private func purgeSent() {
-    let sent = CoreDataManager.shared.getRecordsByEntity(entity: ScrobbleEntity.self)
-      .filter { $0.status == ScrobbleQueueStatus.sent }
-
-    guard !sent.isEmpty else { return }
-
-    sent.forEach { CoreDataManager.shared.viewContext.delete($0) }
-
-    CoreDataManager.shared.saveRecord()
-  }
-
-  @objc private func handleNetworkBecameOnline() {
-    NetworkMonitor.shared.probeServerReachability()
-    flush()
-  }
-
-  @objc private func handleAppBecameActive() {
-    NetworkMonitor.shared.probeServerReachability()
-    flush()
   }
 }

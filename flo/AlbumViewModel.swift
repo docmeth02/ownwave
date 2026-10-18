@@ -11,57 +11,83 @@ class AlbumViewModel: ObservableObject {
   @Published var artists: [Artist] = []
   @Published var playlists: [Playlist] = []
   @Published var playlist: Playlist = Playlist()
-  @Published var songs: [Song] = []
-  @Published var artistAlbums: [Album] = []
+  @Published private var artistAlbums: [Album] = []
   @Published var albums: [Album] = []
   @Published var album: Album = Album()
   @Published var starredSongs: [Song] = []
   @Published var downloadedAlbums: [Album] = []
-  @Published var recentlyPlayedAlbums: [Album] = []
-  @Published var recentlyAddedAlbums: [Album] = []
+  @Published private(set) var recentAlbums: [Album] = []
 
-  @Published var isDownloadingAlbumId: String = ""
-  @Published var isDownloaded = false
-  @Published var isViewingPlaylistDownload = false
+  /// A library list loaded from the server and cached on the watch.
+  enum Library: String {
+    case albums, artists, playlists, starredSongs
 
-  @Published var isLoading = false
-  @Published var error: Error?
+    /// How long a loaded list is shown again without asking the server, so
+    /// popping back from a detail screen does not reload the whole list.
+    /// Liked songs change from Now Playing and always reload.
+    var maxAge: TimeInterval { self == .starredSongs ? 0 : AlbumViewModel.reloadAfter }
 
-  init(album: Album = Album(), albums: [Album] = []) {
-    self.album = album
-    self.albums = albums
+    var cacheKey: LibraryCacheManager.Key {
+      switch self {
+      case .albums: .albums
+      case .artists: .artists
+      case .playlists: .playlists
+      case .starredSongs: .starredSongs
+      }
+    }
   }
 
-  func ifNotSharable(isDownloadScreen: Bool) -> Bool {
-    //TODO: add logic to check server-side config
-    if isDownloadScreen {
-      return true
-    }
+  private static let reloadAfter: TimeInterval = 5 * 60
 
-    return false
+  /// Loading and failure of one list, so a failed album fetch does not show
+  /// on the playlists.
+  struct ListState {
+    var isLoading = false
+    var failed = false
+    var loadedAt: Date?
   }
 
-  func ifNotDownloadable() -> Bool {
-    //TODO: add logic to check server-side config
-    if isDownloaded {
-      return true
-    }
+  @Published private(set) var listStates: [Library: ListState] = [:]
 
-    return false
+  /// The artist whose albums `artistAlbums` holds, so a late answer for the
+  /// previous artist does not show on this one.
+  private var artistAlbumsId = ""
+  private var artistAlbumsLoadedAt: Date?
+
+  init() {
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(handleLogout), name: .didLogout, object: nil)
+  }
+
+  /// The next account must not see this account's library.
+  @objc private func handleLogout() {
+    artists = []
+    playlists = []
+    artistAlbums = []
+    artistAlbumsId = ""
+    albums = []
+    starredSongs = []
+    recentAlbums = []
+    listStates = [:]
+  }
+
+  func state(_ library: Library) -> ListState {
+    listStates[library] ?? ListState()
+  }
+
+  func albums(byArtist id: String) -> [Album] {
+    id == artistAlbumsId ? artistAlbums : []
   }
 
   func setActiveAlbum(album: Album) {
     self.album = album
-    self.album.albumCover = self.getAlbumCoverArt(id: album.id, albumCover: album.albumCover)
 
     if !album.id.isEmpty {
-      self.getAlbumById()
-
       if AlbumService.shared.isPlaylistDownload(id: album.id) {
-        self.isViewingPlaylistDownload = true
-        self.fetchPlaylistSongsIntoAlbum(id: album.id)
+        fetchPlaylistSongs(id: album.id, isShown: { self.album.id == album.id }) {
+          self.album.songs = $0
+        }
       } else {
-        self.isViewingPlaylistDownload = false
         self.fetchSongs(id: album.id)
       }
     }
@@ -69,8 +95,9 @@ class AlbumViewModel: ObservableObject {
 
   func setActivePlaylist(playlist: Playlist) {
     self.playlist = playlist
-    self.isDownloaded = AlbumService.shared.checkIfAlbumDownloaded(albumID: playlist.id)
-    self.fetchSongsByPlaylist(id: playlist.id)
+    fetchPlaylistSongs(id: playlist.id, isShown: { self.playlist.id == playlist.id }) {
+      self.playlist.songs = $0
+    }
   }
 
   func fetchSongs(id: String) {
@@ -79,20 +106,15 @@ class AlbumViewModel: ObservableObject {
     self.album.songs = checkLocalSongs
 
     AlbumService.shared.getSongFromAlbum(id: id) { result in
-      self.isLoading = true
-
       DispatchQueue.main.async {
-        self.isLoading = false
-
         switch result {
         case .success(let songs):
           let remoteSongs = songs.filter { song in
             !self.album.songs.contains(where: { $0.id == song.id })
           }
 
-          if id == self.album.id {
-            self.album.songs.append(contentsOf: remoteSongs)
-          }
+          guard id == self.album.id else { return }
+          self.album.songs.append(contentsOf: remoteSongs)
 
           self.album.songs.sort { (lhs, rhs) in
             if lhs.discNumber == rhs.discNumber {
@@ -102,27 +124,33 @@ class AlbumViewModel: ObservableObject {
           }
 
         case .failure(let error):
-          self.error = error
+          debugLog("album songs failed: \(error)")
         }
       }
     }
   }
 
-  func fetchPlaylistSongsIntoAlbum(id: String) {
+  /// The playlist's downloaded songs at once, then the server's order with
+  /// the downloads in place. `assign` is skipped for a late answer once
+  /// `isShown` says the playlist was left, so it never replaces the tracks
+  /// of the one now shown.
+  private func fetchPlaylistSongs(
+    id: String, isShown: @escaping () -> Bool, assign: @escaping ([Song]) -> Void
+  ) {
     let localSongs = AlbumService.shared.getPlaylistSongs(playlistId: id)
-
-    self.album.songs = localSongs
+    assign(localSongs)
 
     AlbumService.shared.getSongsByPlaylist(id: id) { result in
       DispatchQueue.main.async {
         switch result {
         case .success(let remoteSongs):
           let merged = Self.mergePlaylistSongs(local: localSongs, remote: remoteSongs)
-          self.album.songs = merged
           AlbumService.shared.updatePlaylistPositions(playlistId: id, songs: merged)
+          guard isShown() else { return }
+          assign(merged)
 
         case .failure(let error):
-          self.error = error
+          debugLog("playlist songs failed: \(error)")
         }
       }
     }
@@ -130,294 +158,196 @@ class AlbumViewModel: ObservableObject {
 
   // MARK: - Generic cache helpers
 
-  private enum CacheKey: String {
-    case albums, artists, playlists, songs
-  }
-
-  private func fetchCached<T: Codable>(
-    current: [T],
-    cacheKey: CacheKey,
-    showsLoading: Bool = false,
+  /// Requests the list, assigns it and caches it, then calls `done`, all on
+  /// the main thread. An empty answer is a real answer (e.g. every song
+  /// unliked) and replaces the cached list too.
+  private func requestCached<T: Codable>(
+    _ library: Library,
     assign: @escaping ([T]) -> Void,
-    request: @escaping (@escaping (Result<[T], Error>) -> Void) -> Void
+    request: @escaping (@escaping (Result<[T], Error>) -> Void) -> Void,
+    done: @escaping () -> Void
   ) {
-    if current.isEmpty,
-      let cached = LibraryCacheManager.shared.load([T].self, forKey: cacheKey.rawValue)
-    {
-      assign(cached)
-    }
-    if showsLoading { isLoading = true }
+    let cacheGeneration = LibraryCacheManager.shared.generation
+    // A new attempt takes the list out of its error state.
+    listStates[library] = ListState(isLoading: true)
     request { result in
       DispatchQueue.main.async {
-        if showsLoading { self.isLoading = false }
+        // Logout clears the cache and bumps its generation; an answer for the
+        // previous account must not refill the lists either.
+        guard LibraryCacheManager.shared.generation == cacheGeneration else {
+          done()
+          return
+        }
         switch result {
         case .success(let items):
+          debugLog("\(library.rawValue) loaded: \(items.count)")
           assign(items)
-          if !items.isEmpty {
-            DispatchQueue.global(qos: .utility).async {
-              LibraryCacheManager.shared.save(items, forKey: cacheKey.rawValue)
-            }
+          self.listStates[library] = ListState(loadedAt: Date())
+          DispatchQueue.global(qos: .utility).async {
+            LibraryCacheManager.shared.save(
+              items, forKey: library.cacheKey, generation: cacheGeneration)
+            // Siri reads the artist names for "Play <artist>" from this cache.
+            if library == .artists { FloShortcuts.updateAppShortcutParameters() }
           }
-        case .failure(let error):
-          self.error = error
+        case .failure:
+          self.listStates[library] = ListState(failed: true)
         }
+        done()
       }
     }
   }
 
+  /// Shows the cached list right away when nothing is loaded yet, then
+  /// replaces it with the server's unless that is under way or recent.
+  private func fetchCached<T: Codable>(
+    _ library: Library,
+    current: [T],
+    assign: @escaping ([T]) -> Void,
+    request: @escaping (@escaping (Result<[T], Error>) -> Void) -> Void
+  ) {
+    let state = state(library)
+    if state.isLoading { return }
+    if let loadedAt = state.loadedAt, Date().timeIntervalSince(loadedAt) < library.maxAge {
+      return
+    }
+    if current.isEmpty,
+      let cached = LibraryCacheManager.shared.load([T].self, forKey: library.cacheKey)
+    {
+      assign(cached)
+    }
+    requestCached(library, assign: assign, request: request) {}
+  }
+
   @MainActor
   private func refreshCached<T: Codable>(
-    cacheKey: CacheKey,
+    _ library: Library,
     assign: @escaping ([T]) -> Void,
     request: @escaping (@escaping (Result<[T], Error>) -> Void) -> Void
   ) async {
-    isLoading = true
-    defer { isLoading = false }
     await withCheckedContinuation { continuation in
-      request { result in
-        DispatchQueue.main.async {
-          switch result {
-          case .success(let items):
-            assign(items)
-            if !items.isEmpty {
-              DispatchQueue.global(qos: .utility).async {
-                LibraryCacheManager.shared.save(items, forKey: cacheKey.rawValue)
-              }
-            }
-          case .failure(let error):
-            self.error = error
-          }
-          continuation.resume()
-        }
+      requestCached(library, assign: assign, request: request) {
+        continuation.resume()
       }
     }
   }
 
   func fetchStarredSongs() {
+    fetchCached(
+      .starredSongs, current: starredSongs,
+      assign: { self.starredSongs = $0 }, request: Self.starredSongsRequest)
+  }
+
+  /// The server's Liked Songs, which also tell StarStore what is starred now
+  /// (the cached copy shown meanwhile does not).
+  private static func starredSongsRequest(_ completion: @escaping (Result<[Song], Error>) -> Void) {
+    let since = MainActor.assumeIsolated { StarStore.shared.listRevision }
     AlbumService.shared.getStarredSongs { result in
-      DispatchQueue.main.async {
-        switch result {
-        case .success(let songs):
-          self.starredSongs = songs
-        case .failure(let error):
-          self.error = error
+      if case .success(let songs) = result {
+        DispatchQueue.main.async {
+          MainActor.assumeIsolated {
+            StarStore.shared.adoptServerStars(songs.map(\.playbackID), since: since)
+          }
         }
       }
+      completion(result)
     }
   }
 
-  func fetchRecentlyPlayedAlbums() {
-    AlbumService.shared.getRecentlyPlayedAlbums { result in
-      DispatchQueue.main.async {
-        switch result {
-        case .success(let albums):
-          self.recentlyPlayedAlbums = albums
-        case .failure(let error):
-          self.error = error
-        }
-      }
-    }
+  private static let albumsRequest = adoptingStars(AlbumService.shared.getAlbum) {
+    ($0.id, $0.starred)
+  }
+  private static let artistsRequest = adoptingStars(AlbumService.shared.getArtists) {
+    ($0.id, $0.starred)
   }
 
-  func fetchRecentlyAddedAlbums() {
-    AlbumService.shared.getRecentlyAddedAlbums { result in
-      DispatchQueue.main.async {
-        switch result {
-        case .success(let albums):
-          self.recentlyAddedAlbums = albums
-        case .failure(let error):
-          self.error = error
+  /// A full list of albums or artists, which also tells StarStore which of
+  /// them are starred now.
+  private static func adoptingStars<T>(
+    _ request: @escaping (@escaping (Result<[T], Error>) -> Void) -> Void,
+    star: @escaping (T) -> (id: String, starred: Bool)
+  ) -> (@escaping (Result<[T], Error>) -> Void) -> Void {
+    { completion in
+      let since = MainActor.assumeIsolated { StarStore.shared.listRevision }
+      request { result in
+        if case .success(let items) = result {
+          let stars = items.map(star)
+          DispatchQueue.main.async {
+            MainActor.assumeIsolated { StarStore.shared.adoptServerList(stars, since: since) }
+          }
         }
+        completion(result)
       }
     }
   }
 
   // MARK: - Fetch methods
 
-  func fetchAllSongs() {
-    fetchCached(
-      current: songs, cacheKey: .songs,
-      assign: { self.songs = $0 }, request: AlbumService.shared.getAllSongs)
-  }
-
-  func getAlbumInfo() {
-    AlbumService.shared.getAlbumInfo(id: self.album.id) { result in
-      DispatchQueue.main.async {
-        switch result {
-        case .success(let response):
-          if let albumInfo = response.subsonicResponse.albumInfo.notes {
-            guard let regex = try? NSRegularExpression(pattern: "<a href=\".*\">.*</a>\\.")
-
-            else {
-              self.album.info = albumInfo
-
-              return
-            }
-            let range = NSRange(location: 0, length: albumInfo.utf16.count)
-
-            let stripped = regex.stringByReplacingMatches(
-              in: albumInfo, range: range, withTemplate: "")
-
-            self.album.info = stripped
-          } else {
-            self.album.info = "Description Unavailable"
-          }
-
-        case .failure(let error):
-          self.error = error
-        }
-      }
-    }
-  }
-
-  func getAlbumCoverArt(
-    id: String, artistName: String = "", albumName: String = "", albumCover: String = ""
-  ) -> String {
-    return AlbumService.shared.getAlbumCover(
-      artistName: artistName, albumName: albumName, albumId: id, albumCover: albumCover)
-  }
-
-  func getPlaylistCoverArt(
-    id: String, coverArtId: String? = nil, playlistName: String? = nil
-  ) -> String {
-    return AlbumService.shared.getPlaylistCover(
-      playlistId: coverArtId ?? id, playlistName: playlistName)
-  }
-
-  func getArtistCoverArt(id: String, imageURL: String = "") -> String {
-    return AlbumService.shared.getArtistCover(artistId: id, imageURL: imageURL)
-  }
-
-  func shareAlbum(description: String, completion: @escaping (String) -> Void) {
-    AlbumService.shared.share(albumId: self.album.id, description: description, downloadable: false)
-    { result in
-      switch result {
-      case .success(let share):
-        completion("\(UserDefaultsManager.serverBaseURL)/share/\(share.id)")
-
-      case .failure(let error):
-        print("error>>>", error)
-      }
-    }
-  }
-
-  func getAlbumById() {
-    self.isDownloaded = AlbumService.shared.checkIfAlbumDownloaded(albumID: self.album.id)
-  }
-
   func downloadAlbum(_ albumToDownload: Album) {
-    AlbumService.shared.downloadAlbumCover(
-      artistName: albumToDownload.artist, albumId: albumToDownload.id,
-      albumName: albumToDownload.name
-    ) { [weak self] result in
-      guard let self = self else { return }
+    // The album record must exist even when its cover cannot be fetched,
+    // otherwise its downloaded songs never show up in Downloads.
+    AlbumService.shared.saveAlbum(albumToDownload)
 
-      switch result {
-      case .success:
-        DispatchQueue.main.async {
-          if !AlbumService.shared.checkIfAlbumDownloaded(albumID: albumToDownload.id) {
-            AlbumService.shared.saveAlbum(albumToDownload)
-          }
-        }
-      case .failure(let error):
-        DispatchQueue.main.async {
-          self.isDownloadingAlbumId = ""
-          print("Failed to save image: \(error.localizedDescription)")
-        }
+    AlbumService.shared.downloadCover(
+      artId: "al-\(albumToDownload.id)", as: albumToDownload.id
+    ) { result in
+      if case .failure(let error) = result {
+        debugLog("Failed to save album cover: \(error.localizedDescription)")
       }
     }
   }
 
-  func downloadPlaylist(_ playlistToDownload: Playlist, targetIdx: Int = -1) {
-    let maxConcurrentDownloads = ProcessInfo.processInfo.activeProcessorCount / 2
-    let downloadSemaphore = DispatchSemaphore(value: maxConcurrentDownloads)
-    let downloadGroup = DispatchGroup()
+  func downloadPlaylist(_ playlistToDownload: Playlist) {
+    let id = playlistToDownload.id
+    AlbumService.shared.savePlaylist(playlistToDownload)
 
-    let songs = targetIdx == -1 ? playlistToDownload.songs : [playlistToDownload.songs[targetIdx]]
-
-    Task(priority: .background) {
-      AlbumService.shared.savePlaylist(playlistToDownload)
-
-      // The playlist's own cover lives next to its tracks so the Downloads tab
-      // can pick it up; failure must not affect the song downloads.
-      AlbumService.shared.downloadPlaylistCover(
-        playlistId: playlistToDownload.id, playlistName: playlistToDownload.name,
-        coverArtId: playlistToDownload.coverArtId
-      ) { result in
-        if case .failure(let error) = result {
-          print("Failed to save playlist cover: \(error.localizedDescription)")
-        }
+    // The playlist's own cover lives next to its tracks so the Downloads tab
+    // can pick it up; failure must not affect the song downloads.
+    AlbumService.shared.downloadCover(
+      artId: playlistToDownload.coverArtId ?? (id.hasPrefix("pl-") ? id : "pl-\(id)"), as: id
+    ) { result in
+      if case .failure(let error) = result {
+        debugLog("Failed to save playlist cover: \(error.localizedDescription)")
       }
+    }
 
-      songs.forEach { song in
-        downloadGroup.enter()
-
-        DispatchQueue.global(qos: .background).async {
-          downloadSemaphore.wait()
-
-          AlbumService.shared.downloadAlbumCoverForPlaylist(
-            albumId: song.albumId, playlistName: playlistToDownload.name, trackId: song.mediaFileId
-          ) { result in
-            downloadSemaphore.signal()
-            downloadGroup.leave()
+    // The tracks' album covers, once per album and one at a time, so they
+    // neither time out queued behind each other nor crowd the songs; a
+    // stored one stays.
+    let albumIds = Set(playlistToDownload.songs.map(\.albumId)).filter {
+      !$0.isEmpty && AlbumService.shared.downloadedCoverPath(albumId: $0) == nil
+    }
+    Task {
+      for albumId in albumIds {
+        await withCheckedContinuation { done in
+          AlbumService.shared.downloadCover(artId: "al-\(albumId)", as: albumId, overwrite: false) {
+            _ in done.resume()
           }
         }
       }
     }
-  }
-
-  func downloadSong(_ albumToDownload: Album, songIdx: Int) {
-    var album = albumToDownload
-    let songToDownload = albumToDownload.songs[songIdx]
-
-    album.songs = [songToDownload]
-
-    self.downloadAlbum(album)
   }
 
   func removeDownloadedAlbum(album: Album) {
-    AlbumService.shared.removeDownloadedAlbum(
-      artistName: album.artist, albumId: album.id, albumName: album.name
-    ) { result in
+    AlbumService.shared.removeDownloadedCollection(id: album.id) { result in
       DispatchQueue.main.async {
         switch result {
         case .success:
           self.setActiveAlbum(album: album)
         case .failure(let error):
-          print("error >>>", error)
+          debugLog("removing album failed: \(error)")
         }
       }
     }
   }
 
   func removeDownloadedPlaylist(playlist: Playlist) {
-    AlbumService.shared.removeDownloadedPlaylist(
-      playlistId: playlist.id,
-      playlistName: playlist.name
-    ) { result in
+    AlbumService.shared.removeDownloadedCollection(id: playlist.id) { result in
       DispatchQueue.main.async {
         switch result {
         case .success:
           self.setActivePlaylist(playlist: playlist)
         case .failure(let error):
-          print("error >>>", error)
-        }
-      }
-    }
-  }
-
-  func removeDownloadSong(album: Playable, songId: String, isFromPlaylist: Bool = false) {
-    AlbumService.shared.removeDownloadedSong(albumId: album.id, songId: songId) { result in
-      DispatchQueue.main.async {
-        switch result {
-        case .success:
-          if isFromPlaylist {
-            self.fetchSongsByPlaylist(id: album.id)
-          } else {
-            self.fetchSongs(id: album.id)
-          }
-        case .failure(let error):
-          print("error >>>", error)
+          debugLog("removing playlist failed: \(error)")
         }
       }
     }
@@ -425,38 +355,29 @@ class AlbumViewModel: ObservableObject {
 
   func fetchAlbums() {
     fetchCached(
-      current: albums, cacheKey: .albums, showsLoading: true,
-      assign: { self.albums = $0 }, request: AlbumService.shared.getAlbum)
+      .albums, current: albums,
+      assign: { self.albums = $0 }, request: Self.albumsRequest)
   }
 
   func fetchAlbumsByArtist(id: String) {
+    if id != artistAlbumsId {
+      artistAlbumsId = id
+      artistAlbums = []
+      artistAlbumsLoadedAt = nil
+    } else if let loadedAt = artistAlbumsLoadedAt,
+      Date().timeIntervalSince(loadedAt) < Self.reloadAfter
+    {
+      return
+    }
     AlbumService.shared.getAlbumsByArtist(id: id) { result in
       DispatchQueue.main.async {
+        guard id == self.artistAlbumsId else { return }
         switch result {
         case .success(let albums):
           self.artistAlbums = albums
+          self.artistAlbumsLoadedAt = Date()
         case .failure(let error):
-          self.error = error
-        }
-      }
-    }
-  }
-
-  func fetchSongsByPlaylist(id: String) {
-    let localSongs = AlbumService.shared.getPlaylistSongs(playlistId: id)
-
-    self.playlist.songs = localSongs
-
-    AlbumService.shared.getSongsByPlaylist(id: id) { result in
-      DispatchQueue.main.async {
-        switch result {
-        case .success(let remoteSongs):
-          let merged = Self.mergePlaylistSongs(local: localSongs, remote: remoteSongs)
-          self.playlist.songs = merged
-          AlbumService.shared.updatePlaylistPositions(playlistId: id, songs: merged)
-
-        case .failure(let error):
-          self.error = error
+          debugLog("artist albums failed: \(error)")
         }
       }
     }
@@ -495,156 +416,97 @@ class AlbumViewModel: ObservableObject {
 
   func getPlaylists() {
     fetchCached(
-      current: playlists, cacheKey: .playlists,
+      .playlists, current: playlists,
       assign: { self.playlists = $0 }, request: AlbumService.shared.getPlaylists)
   }
 
   func getArtists() {
     fetchCached(
-      current: artists, cacheKey: .artists,
-      assign: { self.artists = $0 }, request: AlbumService.shared.getArtists)
+      .artists, current: artists,
+      assign: { self.artists = $0 }, request: Self.artistsRequest)
   }
 
-  func artistForNavigation(id: String = "", name: String) -> Artist? {
-    let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    let hasName = !trimmedName.isEmpty && trimmedName != "N/A"
-
-    if !id.isEmpty, let match = artists.first(where: { $0.id == id }) {
-      return match
+  /// Siri and Shortcuts know only the cached artists. After a login nothing
+  /// is cached until the Artists list loads, so Home asks for it once.
+  @MainActor func cacheArtistsIfNeeded() async {
+    guard artists.isEmpty else { return }
+    let cached: [Artist] = await Self.cached(.artists)
+    if !cached.isEmpty {
+      // Kept, so the next return to Home does not read the cache again.
+      artists = cached
+    } else if ConnectivityMonitor.shared.canReachServer {
+      // Not offline: a failed load would be asked again on every return.
+      getArtists()
     }
-
-    if hasName,
-      let match = artists.first(where: {
-        $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame
-      })
-    {
-      return match
-    }
-
-    if !id.isEmpty {
-      return Artist.placeholder(id: id, name: hasName ? trimmedName : name)
-    }
-
-    return nil
-  }
-
-  func albumForNavigation(id: String = "", name: String, artist: String = "") -> Album? {
-    let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    let hasName = !trimmedName.isEmpty && trimmedName != "N/A"
-
-    if !id.isEmpty {
-      if let match = albums.first(where: { $0.id == id }) {
-        return match
-      }
-
-      if let match = downloadedAlbums.first(where: { $0.id == id }) {
-        return match
-      }
-
-      return Album(
-        id: id,
-        name: hasName ? trimmedName : name,
-        albumArtist: artist,
-        artist: artist
-      )
-    }
-
-    guard hasName else { return nil }
-
-    let matchingAlbums = albums.filter {
-      $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame
-    }
-
-    if matchingAlbums.isEmpty {
-      return downloadedAlbums.first(where: {
-        $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame
-      })
-    }
-
-    if artist.isEmpty || artist == "N/A" {
-      return matchingAlbums.first
-    }
-
-    return matchingAlbums.first(where: {
-      $0.albumArtist.caseInsensitiveCompare(artist) == .orderedSame
-        || $0.artist.caseInsensitiveCompare(artist) == .orderedSame
-    }) ?? matchingAlbums.first
   }
 
   // MARK: - Async refresh variants
 
   @MainActor func refreshAlbums() async {
     await refreshCached(
-      cacheKey: .albums, assign: { self.albums = $0 },
-      request: AlbumService.shared.getAlbum)
+      .albums, assign: { self.albums = $0 },
+      request: Self.albumsRequest)
   }
 
   @MainActor func refreshArtists() async {
     await refreshCached(
-      cacheKey: .artists, assign: { self.artists = $0 },
-      request: AlbumService.shared.getArtists)
+      .artists, assign: { self.artists = $0 },
+      request: Self.artistsRequest)
   }
 
   @MainActor func refreshPlaylists() async {
     await refreshCached(
-      cacheKey: .playlists, assign: { self.playlists = $0 },
+      .playlists, assign: { self.playlists = $0 },
       request: AlbumService.shared.getPlaylists)
   }
 
-  @MainActor func refreshAllSongs() async {
+  @MainActor func refreshStarredSongs() async {
     await refreshCached(
-      cacheKey: .songs, assign: { self.songs = $0 },
-      request: AlbumService.shared.getAllSongs)
+      .starredSongs, assign: { self.starredSongs = $0 }, request: Self.starredSongsRequest)
   }
 
-  @MainActor func refreshRecentlyPlayedAlbums() async {
-    await withCheckedContinuation { continuation in
-      AlbumService.shared.getRecentlyPlayedAlbums { result in
-        DispatchQueue.main.async {
-          switch result {
-          case .success(let albums):
-            self.recentlyPlayedAlbums = albums
-          case .failure(let error):
-            self.error = error
-          }
-          continuation.resume()
-        }
-      }
-    }
+  /// `list` as loaded, or while it is empty its cached copy, read off the
+  /// main thread. Never asks the server.
+  @MainActor func loadedOrCached<T: Codable>(_ list: [T], _ library: Library) async -> [T] {
+    guard list.isEmpty else { return list }
+    return await Self.cached(library)
   }
 
-  @MainActor func refreshRecentlyAddedAlbums() async {
-    await withCheckedContinuation { continuation in
-      AlbumService.shared.getRecentlyAddedAlbums { result in
-        DispatchQueue.main.async {
-          switch result {
-          case .success(let albums):
-            self.recentlyAddedAlbums = albums
-          case .failure(let error):
-            self.error = error
-          }
-          continuation.resume()
-        }
-      }
-    }
+  /// The cached copy of a library list, read off the main thread, for code
+  /// without a view model (the App Intents).
+  static func cached<T: Codable>(_ library: Library) async -> [T] {
+    await Task.detached {
+      LibraryCacheManager.shared.load([T].self, forKey: library.cacheKey) ?? []
+    }.value
+  }
+
+  /// The last four albums played, from the server's mirrored plays and the
+  /// local ones not mirrored yet. Never asks the server.
+  @MainActor func loadRecentAlbums() async {
+    let cacheGeneration = LibraryCacheManager.shared.generation
+    async let mirrored = ListeningHistoryStore.shared.recentSongIds(limit: 100)
+    async let journal = PlaybackJournal.shared.snapshot()
+    async let index = SmartPlaybackService.shared.libraryIndex(allowSync: false)
+    let plays = await mirrored + (await journal).lastHeardAt.map { (id: $0.key, at: $0.value) }
+    let songs = await index.songs
+    let library = await loadedOrCached(albums, .albums)
+    // A logout meanwhile must not show the previous account's albums.
+    guard LibraryCacheManager.shared.generation == cacheGeneration else { return }
+    let byId = Dictionary(library.map { ($0.id, $0) }) { first, _ in first }
+    var seen = Set<String>()
+    recentAlbums = Array(
+      plays.sorted { $0.at > $1.at }
+        .compactMap { songs[$0.id].flatMap { byId[$0.albumId] } }
+        .filter { seen.insert($0.id).inserted }
+        .prefix(4))
   }
 
   func fetchDownloadedAlbums() {
-    AlbumService.shared.getDownloadedAlbum { result in
-      DispatchQueue.main.async {
-        switch result {
-        case .success(let albums):
-          // TODO: is this expensive?
-          self.downloadedAlbums = albums.filter { album in
-            let songs = AlbumService.shared.getSongsByAlbumId(albumId: album.id)
-
-            return !songs.isEmpty
-          }
-
-        case .failure(let error):
-          self.error = error
-        }
-      }
+    // One row per album is enough to tell it still has songs.
+    downloadedAlbums = AlbumService.shared.downloadedAlbums().filter { album in
+      !CoreDataManager.shared.getRecordByKey(
+        entity: SongEntity.self, key: \SongEntity.albumId, value: album.id, limit: 1
+      ).isEmpty
     }
   }
 }

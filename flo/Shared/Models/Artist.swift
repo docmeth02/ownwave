@@ -16,78 +16,28 @@ struct Artist: Codable, Hashable, Identifiable {
     hasher.combine(id)
   }
 
-  let id, name, orderArtistName: String
-  let stats: ArtistStats
-  let size, albumCount, songCount: Int
-  let missing: Bool
-  let createdAt, updatedAt: String
-  let sortArtistName: String?
-  let playCount: Int?
-  let playDate, mbzArtistID, biography: String?
-  let smallImageURL, mediumImageURL, largeImageURL: String?
-  let externalURL: String?
-  let externalInfoUpdatedAt: String?
-  let fullText: String?
+  let id, name: String
+  let albumCount: Int
+  let mbzArtistID: String?
+  var starred = false
+  /// 1 to 5; nil when unrated (Navidrome leaves out a rating of 0).
+  var rating: Int?
 
   enum CodingKeys: String, CodingKey {
-    case id, name, orderArtistName, stats, size, albumCount, songCount, missing, createdAt,
-      updatedAt, sortArtistName, playCount, playDate, fullText
+    case id, name, albumCount, starred, rating
     case mbzArtistID = "mbzArtistId"
-    case biography
-    case smallImageURL = "smallImageUrl"
-    case mediumImageURL = "mediumImageUrl"
-    case largeImageURL = "largeImageUrl"
-    case externalURL = "externalUrl"
-    case externalInfoUpdatedAt
-  }
-
-  static func placeholder(id: String, name: String) -> Artist {
-    Artist(
-      id: id,
-      name: name,
-      orderArtistName: name,
-      stats: ArtistStats(
-        producer: nil,
-        composer: nil,
-        artist: nil,
-        maincredit: nil,
-        albumartist: nil,
-        arranger: nil,
-        engineer: nil,
-        performer: nil,
-        mixer: nil,
-        lyricist: nil,
-        conductor: nil
-      ),
-      size: 0,
-      albumCount: 0,
-      songCount: 0,
-      missing: false,
-      createdAt: "",
-      updatedAt: "",
-      sortArtistName: nil,
-      playCount: nil,
-      playDate: nil,
-      mbzArtistID: nil,
-      biography: nil,
-      smallImageURL: nil,
-      mediumImageURL: nil,
-      largeImageURL: nil,
-      externalURL: nil,
-      externalInfoUpdatedAt: nil,
-      fullText: nil
-    )
   }
 }
 
-// MARK: - Stats
-struct ArtistStats: Codable {
-  let producer, composer, artist, maincredit: Albumartist?
-  let albumartist, arranger, engineer, performer: Albumartist?
-  let mixer, lyricist, conductor: Albumartist?
-}
+extension Artist {
+  init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
 
-// MARK: - Albumartist
-struct Albumartist: Codable {
-  let songCount, albumCount, size: Int
+    self.id = try container.decode(String.self, forKey: .id)
+    self.name = try container.decode(String.self, forKey: .name)
+    self.albumCount = try container.decodeIfPresent(Int.self, forKey: .albumCount) ?? 0
+    self.mbzArtistID = try container.decodeIfPresent(String.self, forKey: .mbzArtistID)
+    self.starred = try container.decodeIfPresent(Bool.self, forKey: .starred) ?? false
+    self.rating = try container.decodeIfPresent(Int.self, forKey: .rating)
+  }
 }

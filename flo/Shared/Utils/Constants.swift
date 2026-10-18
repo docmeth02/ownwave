@@ -5,13 +5,14 @@
 //  Created by rizaldy on 06/06/24.
 //
 
-import Combine
 import Foundation
-import SwiftUI
-import UIKit
 
 enum API {
   static let NDAuthHeader = "X-ND-Authorization"
+
+  // Watch cover tiles are 36 to 100 points at 2x, so 200 px is the largest
+  // the watch shows.
+  static let coverArtSize = 200
 
   enum NDEndpoint {
     static let login = "/auth/login"
@@ -19,26 +20,23 @@ enum API {
     static let getArtists = "/api/artist"
     static let getPlaylists = "/api/playlist"
     static let getSong = "/api/song"
-    static let getGenre = "/api/genre"
-    static let shareAlbum = "/api/share"
-    static let listenBrainzLink = "/api/listenbrainz/link"
-    static let lastFMLink = "/api/lastfm/link"
+    static let getScrobbles = "/api/scrobble"
   }
 
   enum SubsonicEndpoint {
-    static let stream = "/rest/stream"
     static let coverArt = "/rest/getCoverArt"
-    static let albuminfo = "/rest/getAlbumInfo"
-    static let scanStatus = "/rest/getScanStatus"
     static let download = "/rest/download"
     static let scrobble = "/rest/scrobble"
+    static let reportPlayback = "/rest/reportPlayback"
     static let radios = "/rest/getInternetRadioStations"
     static let similarSongs = "/rest/getSimilarSongs2"
     static let topSongs = "/rest/getTopSongs"
     static let star = "/rest/star"
     static let unstar = "/rest/unstar"
+    static let setRating = "/rest/setRating"
     static let getStarred2 = "/rest/getStarred2"
-    static let getAlbumList2 = "/rest/getAlbumList2"
+    static let getTranscodeDecision = "/rest/getTranscodeDecision"
+    static let getTranscodeStream = "/rest/getTranscodeStream"
   }
 }
 
@@ -51,119 +49,57 @@ enum PlaybackMode {
 enum AppMeta {
   static let name = "flo"
   static let identifier = "net.faultables.flo"
-  static let subsonicApiVersion = "1.16.1"  // FIXME: should we respect the subsonic-response?
+  static let subsonicApiVersion = "1.16.1"
 }
 
 enum UserDefaultsKeys {
   static let serverURL = "serverURL"
   static let queueActiveIdx = "queueActiveIdx"
   static let nowPlayingProgress = "nowPlayingProgress"
+  static let nowPlayingQualified = "nowPlayingQualified"
+  static let nowPlayingListened = "nowPlayingListened"
   static let playbackMode = "playbackMode"
-  static let enableDebug = "enableDebug"
   static let enableMaxBitRate = "enableMaxBitRate"
-  static let playerBackground = "playerBackground"
-  static let saveLoginInfo = "saveLoginInfo"
-  static let LRCLIBServerURL = "LRCLIBServerURL"
+  static let downloadBitRate = "downloadBitRate"
+  static let downloadOverCellular = "downloadOverCellular"
   static let streamCacheMaxSize = "streamCacheMaxSize"
-  static let libraryViewV2 = "libraryViewV2"
-  static let playbackVolume = "playbackVolume"
-  static let uiFontScale = "uiFontScale"
+  static let keepPlaying = "keepPlaying"
+  // Edits the server has not confirmed yet, by id (PendingEdits): ratings
+  // 1 to 5 or 0 to clear, and stars.
+  static let pendingRatings = "pendingRatings"
+  static let pendingArtistRatings = "pendingArtistRatings"
+  static let pendingStars = "pendingStars"
+  // The songs among pendingStars (StarStore).
+  static let pendingStarSongs = "pendingStarSongs"
+  static let confirmedRatings = "confirmedRatings"
+  static let confirmedArtistRatings = "confirmedArtistRatings"
 }
 
 enum KeychainKeys {
-  // On iOS the app has historically shipped with this fixed service name; keep it
-  // to avoid logging existing users out on upgrade. On Mac Catalyst the keychain
-  // is namespaced by app bundle id, so use that to ensure writes succeed.
-  #if targetEnvironment(macCatalyst)
-    static let service = Bundle.main.bundleIdentifier ?? AppMeta.identifier
-  #else
-    static let service = AppMeta.identifier
-  #endif
+  static let service = AppMeta.identifier
   static let dataKey = "authCreds"
   static let serverPassword = "serverPassword"
+  static let serverURL = "serverURL"
 }
 
 enum TranscodingSettings {
-  static let availableBitRate = [
-    "0", "32", "48", "64", "80", "96", "112", "128", "160", "192", "224", "256", "320",
-  ]
   static let sourceBitRate = "0"
+  /// The limits Settings offers, in kbps; the server transcodes to MP3 only.
+  static let bitRates = [sourceBitRate, "160", "192", "256", "320"]
+  static let defaultBitRate = "192"
+
+  /// The stored limit, or the default when none is stored or it is one
+  /// earlier builds offered (32, 64, 96, 128) and Settings no longer lists.
+  static func offeredBitRate(_ stored: String?) -> String {
+    stored.flatMap { bitRates.contains($0) ? $0 : nil } ?? defaultBitRate
+  }
   static let sourceFormat = "raw"
   static let targetFormat = "mp3"
 }
 
-enum PlayerBackground {
-  static let availablePlayerBackground = ["solid", "translucent"]
-  static let solid = "solid"
-  static let translucent = "translucent"
-}
-
-enum LRCLIBSource {
-  static func displayName(for urlString: String) -> String? {
-    guard !urlString.isEmpty else { return nil }
-    switch urlString {
-    case "https://lrclib.net":
-      return "lrclib.net"
-    case "https://lrclib.flooo.club":
-      return "lrclib.flooo.club"
-    default:
-      return "Custom"
-    }
-  }
-}
-
-// MARK: - Pad-aware bottom padding helper (pad/mac floating player is ~68pt tall)
-// Returns 140 when now-playing on pad/mac (iPadOS 18+ / macCatalyst 18+), otherwise iPhone values unchanged.
-var isPadOrMacLayout: Bool {
-  #if targetEnvironment(macCatalyst)
-    if #available(iOS 18.0, *) { return true }
-    return false
-  #else
-    guard UIDevice.current.userInterfaceIdiom == .pad else { return false }
-    if #available(iOS 18.0, *) { return true }
-    return false
+/// Prints verification traces in debug builds only.
+func debugLog(_ message: @autoclosure () -> String) {
+  #if DEBUG
+    print("[flo-debug] \(message())")
   #endif
-}
-
-func playerContentBottomPadding(hasNowPlaying: Bool, iPhoneActive: CGFloat, iPhoneInactive: CGFloat) -> CGFloat {
-  if hasNowPlaying {
-    return isPadOrMacLayout ? 140 : iPhoneActive
-  } else {
-    return iPhoneInactive
-  }
-}
-
-func playerContentBottomPadding(viewModel: PlayerViewModel, iPhoneActive: CGFloat, iPhoneInactive: CGFloat) -> CGFloat {
-  let hasNow = viewModel.hasNowPlaying() && !viewModel.shouldHidePlayer
-  return playerContentBottomPadding(hasNowPlaying: hasNow, iPhoneActive: iPhoneActive, iPhoneInactive: iPhoneInactive)
-}
-
-// MARK: - Isolated player presence (prevents progress storms)
-// Observes only queue + shouldHidePlayer so parent views don't rebuild on every 1s progress tick.
-final class PlayerPresenceObserver: ObservableObject {
-  @Published var hasNowPlaying: Bool = PlayerViewModel.shared.hasNowPlaying() && !PlayerViewModel.shared.shouldHidePlayer
-  private var cancellables = Set<AnyCancellable>()
-  init() {
-    Publishers.CombineLatest(PlayerViewModel.shared.$queue, PlayerViewModel.shared.$shouldHidePlayer)
-      .map { queue, hide in !queue.isEmpty && !hide }
-      .removeDuplicates()
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] has in self?.hasNowPlaying = has }
-      .store(in: &cancellables)
-  }
-}
-
-struct PlayerBottomPadding: ViewModifier {
-  @StateObject private var presence = PlayerPresenceObserver()
-  var active: CGFloat
-  var inactive: CGFloat
-  func body(content: Content) -> some View {
-    content.padding(.bottom, playerContentBottomPadding(hasNowPlaying: presence.hasNowPlaying, iPhoneActive: active, iPhoneInactive: inactive))
-  }
-}
-
-extension View {
-  func playerBottomPadding(active: CGFloat, inactive: CGFloat) -> some View {
-    modifier(PlayerBottomPadding(active: active, inactive: inactive))
-  }
 }

@@ -1,82 +1,19 @@
-<div align="center">
-  <img src="./meta/guthib.jpeg" alt="flo" width="100%">
-  <br><br>
-  <p>Meet flo, an open source Navidrome client written in Swift.</p>
-</div>
+# flo watch
 
-# flo
+flo watch is a standalone Apple Watch client for Navidrome. It signs in to your server directly from the watch, streams or plays downloaded music without a phone nearby, and keeps a queue going on its own with on-device smart shuffle built from your listening history.
 
-As mentioned many times, flo is an open source Navidrome client written in Swift. It has modern yet familiar user interfaces
-built on top of Apple's latest UI framework: SwiftUI. While Navidrome supports Subsonic APIs, flo was purposely designed for Navidrome servers.
+It requires Navidrome 0.64 or newer, for its new ids, the scrobble history and the OpenSubsonic transcoding and playback report extensions.
 
-However, flo is still under heavy development. Bugs and regular updates are expected to improve flo over time. It's worth noting that flo at
-this stage is unlikely to harm your iPhone or your beloved Navidrome server.
+It started as a fork of [flo](https://github.com/kepelet/flo), the open source Navidrome client for iPhone by Kelompok Penerbang Walet, and keeps its MIT license. The iPhone app, CarPlay support and the phone-dependent watch companion were removed; what remains is the watch app and the shared networking, caching and playback code it is built on.
 
-## Features
+To build, open `flo.xcodeproj` in Xcode and run the "flo Watch App" scheme on a watch simulator or device. The "flo watch" scheme wraps the watch app in the small iOS container App Store Connect requires for watch-only apps and is the one to archive for TestFlight.
 
-Everything you can expect from a music player: it plays music. However, here are some features you may enjoy:
+## Smart shuffle
 
-- Online streaming (save your storage)
-- Offline streaming (save your bandwidth)
-- Play by album (shuffle for surprises)
-- Background playback (just don't close the app)
-- Control playback via the "command center" (something in your "notification")
+Your listening history lives on the server, not on the watch. Navidrome keeps one row per counted play for every client you use, and the watch mirrors that log and keeps it current, so a fresh install knows your taste from the first launch and plays from the phone or the web count just as much as plays from the wrist. Only skips stay on the watch, since the server has no notion of them. What you hear counts as a play after half the song or four minutes of listening, whichever comes first, the same rule Navidrome applies itself; seeking ahead does not count.
 
-flo may have opt-in "social" features in the future to make the listening experience more fun and extroverted. But for now, flo is intended to become one of the best
-Navidrome clients in the Apple ecosystem!
+Play Something builds a mix of fifteen songs that is mostly what you play a lot right now, with recent months weighing more than old ones, and about one song in six from the less played side of the artists and genres you already live in. Keep Playing, when it is on in Settings, takes over when a queue ends: it continues from the last song you heard to the end, stays within that song's genre, explores about a third of the time and drifts slowly along artists you have played together, never jumping genres on its own. Neither mode ever draws at random from the whole library; a song you have just heard, or a different version of it, waits a few hours before it can come back.
 
-To learn more about flo, visit flo's [landing page.](https://client.flooo.club)
+Ratings are the explicit lever. Hold the heart on the Now Playing screen to boost a song, keep it out of smart shuffle, or clear the rating; the same two actions are offered as like and dislike in the system Now Playing controls. On Navidrome's five star scale, five and four push a song forward, three changes nothing, two makes it a rare pick and one keeps it out of smart shuffle altogether while leaving it playable from its album. Ratings set in the Navidrome web interface arrive on the watch with the next sync, and ratings set on the watch are sent to the server, also when they were made offline. The heart itself still marks a favourite.
 
-## Development
-
-For now just clone it and figure it out :)
-
-Jokes aside, make sure you have Xcode installed. The latest stable version is recommended, and as of this writing, Swift 5 is used. Another step, such as setting up a "provisioning profile," may be required to run this app in a development environment.
-
-This project uses integrated SwiftPM (Swift Package Manager) to manage app dependencies. So far, only four package are being used:
-
-- Alamofire — everyone's favorite http library
-- KeychainAccess — a simple wrapper for Keychain access
-- Nuke — image loading system
-- Pulse — network logger for Apple platforms 
-
-The minimum number of dependencies is intended to make the project easier to maintain.
-
-If you're part of the Kepelet org, make sure you have [fastlane](https://fastlane.tools) installed. Then, you can run `fastlane match development` and you're ready to go without having to mess with the provisioning profile too much!
-
-Practically, this project uses the Gitflow workflow, where:
-
-- `main` is the "App Store" version
-- `develop` is the "TestFlight" public version
-- `release/xxx` is the "TestFlight" internal version
-- `features/yyy` or `bugfix/zzz` is the "staging" area of the current release (feature/bugfix branches)
-
-Realistically, sometimes feature branches are unnecessary, as the project doesn't run tests (yet) and the developer tests the app anyway.
-
-So, the flow is:
-
-- Draft a release branch
-- Every week or so, if no critical errors are present, merge to develop and submit to the TestFlight external group
-- Wait for approval
-- Test the beta app
-- Every week or so, if no critical errors are present, submit for review to the App Store
-- Wait for approval
-- When it's live, merge to main
-- Repeat
-
-Coming from Web Development, where no one technically controls the release process, I hate this cycle — I used to ship as soon as it was ready and figure it out later. This time, I have to draft a release every 1-2 weeks. It might get approved, or it might be rejected. But at least I tried!
-
-## Localization
-
-One of the promises of flo is customization — to make flo look the way you want. More importantly, it aims to make flo easier to use, and one of the efforts is localization: to make flo speak the language you know best.
-
-Unfortunately, we don't use third-party apps/services to manage localizations in flo, which means Xcode is required. While the process itself is [relatively easy](https://developer.apple.com/documentation/xcode/localizing-and-varying-text-with-a-string-catalog), but, still, the existence of Xcode become a significant barrier to contributing more languages.
-
-## Support
-
-Bug reports, typos, errors and feedback are welcome! Please use GitHub Issues for reports and GitHub Discussions for... discussion. For anything private,
-you can reach me via email at oss [at] rizaldy.club. I don't check email often but I have  push notifications turned on!
-
-## License
-
-MIT.
+Settings has a Diagnostics screen that shows the server history as the watch sees it, the latest requests with their timing, and the reasons behind the last mix, song by song. Its share button mails the whole log as text, which is the quickest way to describe a problem.

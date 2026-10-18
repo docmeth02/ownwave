@@ -8,8 +8,12 @@
 @preconcurrency import CoreData
 import Foundation
 
-class CoreDataManager: ObservableObject {
+class CoreDataManager {
   static let shared = CoreDataManager()
+
+  /// True when the store could not be opened and the app runs on a memory
+  /// store: nothing written this session survives a relaunch.
+  private(set) var isUsingVolatileStore = false
 
   init() {}
 
@@ -23,7 +27,7 @@ class CoreDataManager: ObservableObject {
     container.persistentStoreDescriptions = [description]
     container.loadPersistentStores { _, error in
       if let error {
-        print("Failed to create in-memory store: \(error.localizedDescription)")
+        debugLog("Failed to create in-memory store: \(error.localizedDescription)")
       }
     }
 
@@ -33,7 +37,23 @@ class CoreDataManager: ObservableObject {
   }
 
   lazy var persistentContainer: NSPersistentContainer = {
-    let container = NSPersistentContainer(name: "flo")  //FIXME: constants?
+    // A transient failure (e.g. storage briefly unavailable at launch) gets a
+    // second attempt before falling back to a memory store.
+    for attempt in 1...2 {
+      if let container = Self.loadPersistentContainer() {
+        return container
+      }
+      if attempt == 1 {
+        Thread.sleep(forTimeInterval: 0.5)
+      }
+    }
+
+    isUsingVolatileStore = true
+    return Self.inMemoryContainer()
+  }()
+
+  private static func loadPersistentContainer() -> NSPersistentContainer? {
+    let container = NSPersistentContainer(name: "flo")
     container.persistentStoreDescriptions.forEach { description in
       description.shouldAddStoreAsynchronously = false
       description.shouldMigrateStoreAutomatically = true
@@ -49,18 +69,27 @@ class CoreDataManager: ObservableObject {
     }
 
     if let loadError {
-      print("failed to load persistent stores: \(loadError.localizedDescription)")
-
-      return Self.inMemoryContainer()
+      debugLog("failed to load persistent stores: \(loadError.localizedDescription)")
+      return nil
     }
 
     container.viewContext.automaticallyMergesChangesFromParent = true
 
     return container
-  }()
+  }
 
   var viewContext: NSManagedObjectContext {
     return self.persistentContainer.viewContext
+  }
+
+  /// Runs `work` on a fresh background context and returns its value types.
+  /// Saves made there reach the view context through its automatic merging.
+  func performBackground<T>(_ work: @escaping (NSManagedObjectContext) -> T) async -> T {
+    await withCheckedContinuation { continuation in
+      persistentContainer.performBackgroundTask { context in
+        continuation.resume(returning: work(context))
+      }
+    }
   }
 
   func getRecordsByEntity<T: NSManagedObject>(
@@ -77,51 +106,17 @@ class CoreDataManager: ObservableObject {
     }
   }
 
-  func getRecordsByEntityBatched<T: NSManagedObject>(
-    entity: T.Type, sortDescriptors: [NSSortDescriptor]? = nil,
-    batchSize: Int = 100
-  ) async -> [T] {
-    let request: NSFetchRequest<T> = NSFetchRequest<T>(entityName: String(describing: T.self))
-
-    request.sortDescriptors = sortDescriptors
-    request.fetchBatchSize = batchSize
-
-    let context = self.viewContext
-
-    return await withCheckedContinuation { continuation in
-      context.perform {
-        do {
-          let results = try context.fetch(request)
-
-          continuation.resume(returning: results)
-        } catch {
-          print("Fetch error: \(error)")
-
-          continuation.resume(returning: [])
-        }
-      }
-    }
-  }
-
   func getRecordByKey<T: NSManagedObject, V>(
     entity: T.Type,
     key: KeyPath<T, V>,
-    value: V?,
+    value: V,
     limit: Int = 0,
     sortDescriptors: [NSSortDescriptor]? = nil
   ) -> [T] {
     let request: NSFetchRequest<T> = NSFetchRequest<T>(entityName: String(describing: T.self))
 
-    guard let keyPathString = key._kvcKeyPathString else {
+    guard let predicate = Self.predicate(key, value) else {
       return []
-    }
-
-    let predicate: NSPredicate
-
-    if let identifier = value as? CVarArg {
-      predicate = NSPredicate(format: "%K == %@", keyPathString, identifier)
-    } else {
-      predicate = NSPredicate(format: "%K == NULL", keyPathString)
     }
 
     request.predicate = predicate
@@ -131,7 +126,7 @@ class CoreDataManager: ObservableObject {
     do {
       return try self.viewContext.fetch(request)
     } catch let error {
-      print(error.localizedDescription)
+      debugLog("fetch failed: \(error.localizedDescription)")
 
       return []
     }
@@ -143,88 +138,88 @@ class CoreDataManager: ObservableObject {
     request.resultType = .countResultType
 
     do {
-      let count = try self.viewContext.count(for: request)
-      return count
+      return try self.viewContext.count(for: request)
     } catch {
-      print(error.localizedDescription)
+      debugLog("count failed: \(error.localizedDescription)")
 
       return 0
     }
   }
 
-  func saveRecord() {
+  /// Saves the view context; a failed save rolls back its unsaved changes.
+  @discardableResult
+  func saveRecord() -> Bool {
     do {
       try self.viewContext.save()
+      return true
     } catch {
       self.viewContext.rollback()
 
-      print(error.localizedDescription)
+      debugLog("save failed: \(error.localizedDescription)")
+      return false
     }
   }
 
   func deleteRecords<T: NSManagedObject>(entity: T.Type) {
-    let request: NSFetchRequest<NSFetchRequestResult> = NSFetchRequest<NSFetchRequestResult>(
-      entityName: String(describing: T.self))
-    let deleteRequest = NSBatchDeleteRequest(fetchRequest: request)
-
-    do {
-      try self.viewContext.execute(deleteRequest)
-      try self.viewContext.save()
-    } catch {
-      print("Failed to delete records: \(error.localizedDescription)")
-    }
+    batchDelete(entityName: String(describing: T.self))
   }
 
   func deleteRecordByKey<T: NSManagedObject, V>(
     entity: T.Type,
     key: KeyPath<T, V>,
-    value: V?
+    value: V
   ) {
-    guard let keyPathString = key._kvcKeyPathString else {
+    guard let predicate = Self.predicate(key, value) else {
       return
     }
 
-    let predicate: NSPredicate
-
-    if let identifier = value as? CVarArg {
-      predicate = NSPredicate(format: "%K == %@", keyPathString, identifier)
-    } else {
-      predicate = NSPredicate(format: "%K == NULL", keyPathString)
-    }
-
-    let fetchRequest = NSFetchRequest<NSFetchRequestResult>(entityName: String(describing: T.self))
-    fetchRequest.predicate = predicate
-
-    let deleteRequest = NSBatchDeleteRequest(fetchRequest: fetchRequest)
-
-    do {
-      try self.viewContext.execute(deleteRequest)
-      try self.viewContext.save()
-    } catch {
-      print("Failed to delete records: \(error.localizedDescription)")
-    }
+    batchDelete(entityName: String(describing: T.self), predicate: predicate)
   }
 
-  func clearEverything() {
-    let entities = ["QueueEntity", "SongEntity", "PlaylistEntity", "CacheEntity"]
+  /// `key == value`; nil for a key path Core Data cannot name.
+  private static func predicate<T: NSManagedObject, V>(_ key: KeyPath<T, V>, _ value: V)
+    -> NSPredicate?
+  {
+    guard let keyPathString = key._kvcKeyPathString, let value = value as? CVarArg else {
+      return nil
+    }
+    return NSPredicate(format: "%K == %@", keyPathString, value)
+  }
 
-    for entity in entities {
-      let fetchRequest = NSFetchRequest<NSFetchRequestResult>(entityName: entity)
-      let batchDeleteRequest = NSBatchDeleteRequest(fetchRequest: fetchRequest)
+  /// Deletes the records of downloaded songs and collections. The play queue
+  /// and the stream cache have their own lifecycles and stay untouched.
+  func clearDownloads() {
+    batchDelete(entityName: "SongEntity")
+    batchDelete(entityName: "PlaylistEntity")
+  }
 
-      do {
-        try self.viewContext.execute(batchDeleteRequest)
+  /// Batch-deletes the entity's records matching `predicate` (all when nil)
+  /// and merges the deletions into the view context, so objects it still
+  /// holds become deleted objects instead of stale ones pointing at missing
+  /// rows.
+  func batchDelete(entityName: String, predicate: NSPredicate? = nil) {
+    let fetchRequest = NSFetchRequest<NSFetchRequestResult>(entityName: entityName)
+    fetchRequest.predicate = predicate
 
-        print("Successfully deleted all records for \(entity).")
-      } catch {
-        print("Failed to delete records for \(entity): \(error.localizedDescription)")
-      }
+    // NSBatchDeleteRequest needs an SQLite store; the in-memory fallback
+    // deletes object by object.
+    if isUsingVolatileStore {
+      let objects = (try? viewContext.fetch(fetchRequest)) as? [NSManagedObject] ?? []
+      objects.forEach { viewContext.delete($0) }
+      saveRecord()
+      return
     }
 
+    let deleteRequest = NSBatchDeleteRequest(fetchRequest: fetchRequest)
+    deleteRequest.resultType = .resultTypeObjectIDs
+
     do {
-      try self.viewContext.save()
+      let result = try viewContext.execute(deleteRequest) as? NSBatchDeleteResult
+      let deletedIDs = result?.result as? [NSManagedObjectID] ?? []
+      NSManagedObjectContext.mergeChanges(
+        fromRemoteContextSave: [NSDeletedObjectsKey: deletedIDs], into: [viewContext])
     } catch {
-      print("Failed to save context: \(error.localizedDescription)")
+      debugLog("Failed to delete \(entityName) records: \(error.localizedDescription)")
     }
   }
 }

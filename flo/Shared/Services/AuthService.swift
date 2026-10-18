@@ -7,13 +7,6 @@
 
 import Alamofire
 import Foundation
-import Pulse
-
-enum IAPSessionCheckResult {
-  case valid
-  case invalid(String)
-  case unreachable
-}
 
 struct AuthSessionSnapshot: Equatable {
   let generation: UInt64
@@ -26,38 +19,53 @@ class AuthService {
 
   private var NDToken: String?
   private var subsonicParams: String?
+  private var userId: String?
   private var credentialGeneration: UInt64 = 0
   private let credentialsLock = NSLock()
-  private var authMode: AuthMode = .standard
+  // A token renewed by the server since the stored login was last written.
+  private var tokenNeedsPersisting = false
+  // Requests held back until a rejected Navidrome token is replaced.
+  private var sessionWaiters: [SessionWaiter] = []
 
-  private init() {
-    if let jsonString = try? KeychainManager.getAuthCreds(),
-      let jsonData = jsonString.data(using: .utf8)
-    {
-      if let data: UserAuth = try? JSONDecoder().decode(UserAuth.self, from: jsonData) {
-        NDToken = data.token
-        subsonicParams =
-          "?u=\(data.username)&t=\(data.subsonicToken)&s=\(data.subsonicSalt)&v=\(AppMeta.subsonicApiVersion)&c=\(AppMeta.name)&f=json"
-        credentialGeneration = 1
-      }
-    }
-
-    if let mode = try? KeychainManager.getAuthMode() {
-      authMode = mode
-    }
+  private struct SessionWaiter {
+    let id: UUID
+    let completion: (Bool) -> Void
+    let timeout: DispatchWorkItem
   }
 
-  func getCreds(key: String = "") -> String {
-    let snapshot = sessionSnapshot()
-    if key == "NDToken" {
-      return snapshot.ndToken
-    }
+  /// What the read of the stored login at launch found.
+  private(set) var launchLogin: KeychainRead<UserAuth> = .missing
 
-    if key == "subsonicToken" {
-      return snapshot.subsonicCredentials
-    }
+  private init() {
+    launchLogin = loadStoredLogin()
+  }
 
-    return ""
+  /// Reads the stored login and uses it when found. Anything else leaves the
+  /// session as it is, so an unreadable Keychain never ends one.
+  @discardableResult
+  func loadStoredLogin() -> KeychainRead<UserAuth> {
+    let read = KeychainManager.loadAuth()
+    if case .found(let data) = read {
+      setCreds(data)
+    }
+    return read
+  }
+
+  /// Subsonic token authentication as a query string. Values are percent
+  /// encoded so usernames with spaces, "&" or "+" reach the server intact;
+  /// URLComponents leaves "+" alone, which servers read as a space.
+  private static func subsonicQuery(for data: UserAuth) -> String {
+    var components = URLComponents()
+    components.queryItems = [
+      URLQueryItem(name: "u", value: data.username),
+      URLQueryItem(name: "t", value: data.subsonicToken),
+      URLQueryItem(name: "s", value: data.subsonicSalt),
+      URLQueryItem(name: "v", value: AppMeta.subsonicApiVersion),
+      URLQueryItem(name: "c", value: AppMeta.name),
+      URLQueryItem(name: "f", value: "json"),
+    ]
+    let query = components.percentEncodedQuery ?? ""
+    return "?" + query.replacingOccurrences(of: "+", with: "%2B")
   }
 
   func sessionSnapshot() -> AuthSessionSnapshot {
@@ -70,162 +78,173 @@ class AuthService {
     )
   }
 
+  /// Whether `snapshot` belongs to the login in use. The token itself moves
+  /// with every renewal, so only the generation counts.
   func isCurrentSession(_ snapshot: AuthSessionSnapshot) -> Bool {
-    sessionSnapshot() == snapshot
+    sessionSnapshot().generation == snapshot.generation
   }
 
-  func getAuthMode() -> AuthMode {
-    return authMode
+  /// Server and user the locally stored history belongs to, nil when logged
+  /// out. Built from the stored login, never from a token, so it survives
+  /// token renewals.
+  var accountKey: String? {
+    let id = credentialsLock.withLock { userId } ?? ""
+    guard !id.isEmpty, let url = URLComponents(string: UserDefaultsManager.serverBaseURL),
+      let host = url.host, !host.isEmpty
+    else { return nil }
+    var server = host + (url.port.map { ":\($0)" } ?? "") + url.path
+    while server.hasSuffix("/") { server.removeLast() }
+    return "\(server.lowercased())|\(id)"
   }
 
   func setCreds(_ data: UserAuth) {
-    let subsonicParams =
-      "?u=\(data.username)&t=\(data.subsonicToken)&s=\(data.subsonicSalt)&v=\(AppMeta.subsonicApiVersion)&c=\(AppMeta.name)&f=json"
+    let subsonicParams = Self.subsonicQuery(for: data)
 
     credentialsLock.lock()
-    defer { credentialsLock.unlock() }
     credentialGeneration &+= 1
     self.NDToken = data.token
     self.subsonicParams = subsonicParams
+    self.userId = data.id
+    tokenNeedsPersisting = false
+    let waiters = drainWaiters()
+    credentialsLock.unlock()
+    Self.resume(waiters, renewed: true)
   }
+
+  /// Calls `completion` once the session differs from `snapshot` (true), or
+  /// with false after `timeout` or a logout. Completes right away when it
+  /// already differs. The completion runs on an arbitrary queue.
+  func waitForRenewedSession(
+    after snapshot: AuthSessionSnapshot, timeout: TimeInterval,
+    completion: @escaping (Bool) -> Void
+  ) {
+    credentialsLock.lock()
+    let token = NDToken ?? ""
+    if token.isEmpty {
+      credentialsLock.unlock()
+      completion(false)
+      return
+    }
+    if credentialGeneration != snapshot.generation || token != snapshot.ndToken {
+      credentialsLock.unlock()
+      completion(true)
+      return
+    }
+    let id = UUID()
+    let timeoutWork = DispatchWorkItem { [weak self] in
+      guard let self = self else { return }
+      self.credentialsLock.lock()
+      let index = self.sessionWaiters.firstIndex { $0.id == id }
+      let waiter = index.map { self.sessionWaiters.remove(at: $0) }
+      self.credentialsLock.unlock()
+      waiter?.completion(false)
+    }
+    sessionWaiters.append(SessionWaiter(id: id, completion: completion, timeout: timeoutWork))
+    credentialsLock.unlock()
+    DispatchQueue.global(qos: .utility).asyncAfter(
+      deadline: .now() + timeout, execute: timeoutWork)
+  }
+
+  /// Navidrome sends a renewed token with every authenticated /api answer.
+  /// Written to the Keychain by persistRenewedToken when the app leaves the
+  /// foreground.
+  func adoptRefreshedToken(_ token: String, from snapshot: AuthSessionSnapshot) {
+    var token = token.trimmingCharacters(in: .whitespaces)
+    if token.hasPrefix("Bearer ") {
+      token = String(token.dropFirst("Bearer ".count)).trimmingCharacters(in: .whitespaces)
+    }
+
+    credentialsLock.lock()
+    // An answer to a request of an earlier login must not replace a newer one.
+    guard !token.isEmpty, credentialGeneration == snapshot.generation, NDToken != token else {
+      credentialsLock.unlock()
+      return
+    }
+    NDToken = token
+    tokenNeedsPersisting = true
+    let waiters = drainWaiters()
+    credentialsLock.unlock()
+    debugLog("navidrome token refreshed")
+    Self.resume(waiters, renewed: true)
+  }
+
+  /// Writes a renewed token back to the stored login, so a launch without a
+  /// connection starts with it rather than one that may have expired. Called
+  /// on the main queue, like the logins that write the stored login.
+  func persistRenewedToken() {
+    credentialsLock.lock()
+    defer { credentialsLock.unlock() }
+    guard tokenNeedsPersisting, let token = NDToken, !token.isEmpty,
+      case .found(let stored) = KeychainManager.loadAuth(), stored.id == userId
+    else { return }
+
+    let renewed = UserAuth(
+      id: stored.id, username: stored.username, name: stored.name, isAdmin: stored.isAdmin,
+      lastFMApiKey: stored.lastFMApiKey, subsonicSalt: stored.subsonicSalt,
+      subsonicToken: stored.subsonicToken, token: token)
+    do {
+      let jsonData = try JSONEncoder().encode(renewed)
+      try KeychainManager.setAuthCreds(newValue: String(decoding: jsonData, as: UTF8.self))
+      tokenNeedsPersisting = false
+      debugLog("navidrome token persisted")
+    } catch {
+      debugLog("Error saving renewed token to Keychain: \(error)")
+    }
+  }
+
+  /// A re-login failed: the requests waiting for its token give up now rather
+  /// than at their timeout.
+  func abandonRenewal() {
+    credentialsLock.lock()
+    let waiters = drainWaiters()
+    credentialsLock.unlock()
+    Self.resume(waiters, renewed: false)
+  }
+
+  /// credentialsLock must be held.
+  private func drainWaiters() -> [SessionWaiter] {
+    let waiters = sessionWaiters
+    sessionWaiters = []
+    return waiters
+  }
+
+  private static func resume(_ waiters: [SessionWaiter], renewed: Bool) {
+    for waiter in waiters {
+      waiter.timeout.cancel()
+      waiter.completion(renewed)
+    }
+  }
+
+  #if DEBUG
+    func invalidateNDTokenForTesting() {
+      credentialsLock.lock()
+      defer { credentialsLock.unlock() }
+      NDToken = "expired"
+    }
+  #endif
 
   func clearCreds() {
     credentialsLock.lock()
-    defer { credentialsLock.unlock() }
     credentialGeneration &+= 1
     NDToken = nil
     subsonicParams = nil
-  }
-
-  func setAuthMode(_ mode: AuthMode) {
-    self.authMode = mode
-    try? KeychainManager.setAuthMode(mode)
+    userId = nil
+    tokenNeedsPersisting = false
+    let waiters = drainWaiters()
+    credentialsLock.unlock()
+    Self.resume(waiters, renewed: false)
   }
 
   func login(
     serverUrl: String, username: String, password: String,
-    completion: @escaping (AuthResult<UserAuth>) -> Void
+    completion: @escaping (Result<UserAuth, AuthError>) -> Void
   ) {
-    let serverBaseUrl = UserDefaultsManager.serverBaseURL
-    let isServerBaseURLExist = serverBaseUrl != ""
-
-    let url = "\(isServerBaseURLExist ? serverBaseUrl : serverUrl)\(API.NDEndpoint.login)"
-
+    let url = "\(serverUrl)\(API.NDEndpoint.login)"
     let parameters: [String: Any] = ["username": username, "password": password]
 
     APIManager.shared.login(endpoint: url, parameters: parameters) {
       (response: DataResponse<UserAuth, AFError>) in
-      switch response.result {
-      case .success(let authResponse):
-        // Set auth mode to standard for username/password login
-        self.setAuthMode(.standard)
-        completion(.success(authResponse))
-      case .failure(let afError):
-        ErrorHandler.handleFailure(afError, response: response) { result in
-          // FIXME: temporary solution
-          let debugResponse = response.debugDescription.replacingOccurrences(
-            of: #"(?s)"password"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)""#,
-            with: #""password":"[REDACTED]""#,
-            options: .regularExpression
-          )
-
-          // FIXME: move to general Logger
-          LoggerStore.shared.storeMessage(
-            label: "AuthService.login",
-            level: .debug,
-            message: debugResponse
-          )
-          completion(AuthResult(result: result))
-        }
-      }
+      completion(response.result.mapError { AuthError(login: $0, body: response.data) })
     }
-  }
-
-  /// Lightweight ND JWT liveness check for standard auth.
-  /// Standard mode previously never revalidated (ghost session when ND token
-  /// expires but Subsonic token still returns 200 for getScanStatus). Hits
-  /// `GET /api/album?_start=0&_end=1` with Bearer token and maps 401/403 →
-  /// .invalid so the caller can clear isLoggedIn.
-  func verifyNDSession(
-    serverUrl: String, token: String,
-    completion: @escaping (IAPSessionCheckResult) -> Void
-  ) {
-    guard !serverUrl.isEmpty, !token.isEmpty,
-      let url = URL(string: "\(serverUrl)/api/album?_start=0&_end=1")
-    else {
-      completion(.unreachable)
-      return
-    }
-    var request = URLRequest(url: url)
-    request.setValue("Bearer \(token)", forHTTPHeaderField: API.NDAuthHeader)
-    request.timeoutInterval = 10
-    URLSession.shared.dataTask(with: request) { _, response, _ in
-      guard let http = response as? HTTPURLResponse else {
-        completion(.unreachable)
-        return
-      }
-      if http.statusCode == 401 || http.statusCode == 403 {
-        completion(.invalid("Session expired"))
-      } else if (200..<300).contains(http.statusCode) {
-        completion(.valid)
-      } else {
-        completion(.unreachable)
-      }
-    }.resume()
-  }
-
-  func verifySubsonicAccess(
-    _ userAuth: UserAuth,
-    serverUrl: String,
-    completion: @escaping (IAPSessionCheckResult) -> Void
-  ) {
-    guard var components = URLComponents(string: "\(serverUrl)/rest/ping") else {
-      completion(.unreachable)
-      return
-    }
-
-    components.queryItems = [
-      URLQueryItem(name: "u", value: userAuth.username),
-      URLQueryItem(name: "t", value: userAuth.subsonicToken),
-      URLQueryItem(name: "s", value: userAuth.subsonicSalt),
-      URLQueryItem(name: "v", value: AppMeta.subsonicApiVersion),
-      URLQueryItem(name: "c", value: AppMeta.name),
-      URLQueryItem(name: "f", value: "json"),
-    ]
-
-    guard let url = components.url else {
-      completion(.unreachable)
-      return
-    }
-
-    URLSession.shared.dataTask(with: URLRequest(url: url)) { data, response, _ in
-      guard let httpResponse = response as? HTTPURLResponse else {
-        completion(.unreachable)
-        return
-      }
-
-      if httpResponse.statusCode == 401 || httpResponse.statusCode == 403 {
-        completion(.invalid("Authentication rejected by the server."))
-        return
-      }
-
-      guard let data = data,
-        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-        let subsonicResponse = json["subsonic-response"] as? [String: Any],
-        let status = subsonicResponse["status"] as? String
-      else {
-        completion(.unreachable)
-        return
-      }
-
-      if status == "ok" {
-        completion(.valid)
-      } else {
-        let subsonicError = subsonicResponse["error"] as? [String: Any]
-        let message =
-          subsonicError?["message"] as? String ?? "Something went wrong with IAP Authentication."
-        completion(.invalid(message))
-      }
-    }.resume()
   }
 }
