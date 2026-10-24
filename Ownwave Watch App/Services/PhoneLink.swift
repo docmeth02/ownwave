@@ -49,7 +49,9 @@ import WatchKit
     // A deletion changes the inventory too, or the phone keeps refusing to
     // send what is gone.
     downloads = DownloadSession.shared.downloadFinished.map { _ in () }
-      .merge(with: DownloadSession.shared.downloadsRemoved)
+      .merge(
+        with: DownloadSession.shared.downloadsRemoved, DownloadSession.shared.$jobs.map { _ in () }
+      )
       .debounce(for: .seconds(2), scheduler: DispatchQueue.main)
       .sink { _ in PhoneLink.shared.publishState() }
     // Files of the old account are dropped from now on. The login change
@@ -93,8 +95,10 @@ import WatchKit
     let downloadBitRate = UserDefaultsManager.downloadBitRate
     let incoming = incoming
     let account = PhoneLinkReceiver.signedInAccount()
+    let downloading = DownloadSession.shared.jobs.filter { !$0.failed }
+      .reduce(into: [String: Int]()) { $0[$1.collectionId, default: 0] += 1 }
     Task {
-      var state = await Self.inventory()
+      var state = await Self.inventory(downloading: downloading)
       state.account = account
       state.downloadBitRate = downloadBitRate
       state.incoming = incoming
@@ -125,11 +129,19 @@ import WatchKit
   /// context without them.
   @discardableResult func apply(_ context: [String: Any]) -> Bool {
     guard let phone = Link.decode(Link.PhoneState.self, from: context) else { return false }
+    RequestLog.shared.note(
+      "phone link: phone share=\(phone.share) sending=\(phone.sending.values.reduce(0, +)) songs")
     // Turned off, the watch keeps the values it followed last.
     if phone.share {
       UserDefaultsManager.maxBitRate = phone.streamingBitRate
       UserDefaultsManager.downloadBitRate = phone.downloadBitRate
       UserDefaultsManager.keepPlaying = phone.keepPlaying
+      if let cellular = phone.downloadOverCellular,
+        cellular != UserDefaultsManager.downloadOverCellular
+      {
+        UserDefaultsManager.downloadOverCellular = cellular
+        DownloadSession.shared.cellularAccessChanged()
+      }
     }
     UserDefaultsManager.settingsFollowPhone = phone.share
     sending = phone.sending
@@ -182,7 +194,7 @@ import WatchKit
       try session.updateApplicationContext(Link.encode(state))
       lastState = state
     } catch {
-      debugLog("phone link: state not sent: \(error)")
+      RequestLog.shared.note("phone link: state not sent: \(error.localizedDescription)")
     }
   }
 
@@ -194,9 +206,9 @@ import WatchKit
     heldTasks = []
   }
 
-  /// The downloaded collections with their song counts and bitrates, the
-  /// size of the downloads and the room left.
-  private static func inventory() async -> Link.WatchState {
+  /// The downloaded collections with their song counts, bitrates and songs
+  /// still downloading, the size of the downloads and the room left.
+  private static func inventory(downloading: [String: Int]) async -> Link.WatchState {
     async let bytes = LocalFileManager.shared.downloadsBytes()
     var state = await CoreDataManager.shared.performBackground { context in
       let collections = (try? context.fetch(PlaylistEntity.fetchRequest())) ?? []
@@ -210,13 +222,16 @@ import WatchKit
         let rates = Set(songs.map(\.bitRate))
         return .init(
           id: id, name: collection.name ?? "", songs: songs.count,
-          kbps: rates.count == 1 ? rates.first.map(Int.init) : nil)
+          kbps: rates.count == 1 ? rates.first.map(Int.init) : nil, downloading: downloading[id])
       }
       return state
     }
     state.musicBytes = await bytes
-    let free = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityKey])
-    state.freeBytes = Int64(free?.volumeAvailableCapacity ?? 0)
+    // The volume's available capacity can be negative on watchOS; the file
+    // system's free size cannot.
+    let system = try? FileManager.default.attributesOfFileSystem(
+      forPath: URL.documentsDirectory.path)
+    state.freeBytes = max(0, (system?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0)
     return state
   }
 }
@@ -248,9 +263,9 @@ final class PhoneLinkReceiver: NSObject, WCSessionDelegate {
   func session(
     _ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?
   ) {
-    debugLog(
-      "phone link: activated \(state.rawValue) companion=\(session.isCompanionAppInstalled) "
-        + "error=\(String(describing: error))")
+    RequestLog.shared.note(
+      "phone link: activated \(state.rawValue) companion=\(session.isCompanionAppInstalled)"
+        + (error.map { " error=\($0.localizedDescription)" } ?? ""))
     Task { @MainActor in PhoneLink.shared.activated() }
   }
 
@@ -287,9 +302,12 @@ final class PhoneLinkReceiver: NSObject, WCSessionDelegate {
 
   /// Moves a file from the phone into place, before its callback returns.
   func receive(_ file: URL, metadata: [String: Any]) {
-    guard let info = Link.decode(Link.FileInfo.self, from: metadata),
-      info.accountKey == AuthService.shared.accountKey
-    else { return debugLog("phone link: dropped a file for another account") }
+    guard let info = Link.decode(Link.FileInfo.self, from: metadata) else {
+      return RequestLog.shared.note("phone link: dropped a file without its details")
+    }
+    guard info.accountKey == AuthService.shared.accountKey else {
+      return RequestLog.shared.note("phone link: dropped \(info.kind) for another account")
+    }
     let path =
       switch info.kind {
       case .song:
@@ -304,8 +322,10 @@ final class PhoneLinkReceiver: NSObject, WCSessionDelegate {
       try LocalFileManager.shared.moveFile(
         source: file, target: LocalFileManager.shared.fileURL(for: path))
     } catch {
-      return debugLog("phone link: file not moved: \(error)")
+      return RequestLog.shared.note("phone link: file not moved: \(error.localizedDescription)")
     }
+    RequestLog.shared.note(
+      "phone link: received \(info.kind) \(info.song?.title ?? info.album.name)")
     lock.withLock { deliveries += 1 }
     Task { @MainActor in PhoneLink.shared.save(info) }
   }

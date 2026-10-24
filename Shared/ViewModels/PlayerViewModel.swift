@@ -96,6 +96,7 @@ class PlayerViewModel: ObservableObject {
   var interruptionObservation = Set<AnyCancellable>()
   private var logoutObservation: AnyCancellable?
   private var reachabilityObservation: AnyCancellable?
+  var modeObservation: AnyCancellable?
   // The stored order while shuffling (`queue` is the play order), else empty.
   var unshuffledQueue: [QueueEntity] = []
 
@@ -124,6 +125,9 @@ class PlayerViewModel: ObservableObject {
     let since: Date
     let timer: Timer
     var isReloading = false
+    /// The load a reachable probe started; it failing too means the server
+    /// answers but not for this song.
+    var probedLoad: Int?
   }
   var connectionWait: ConnectionWait? {
     didSet {
@@ -172,6 +176,7 @@ class PlayerViewModel: ObservableObject {
   var anchorGenres: Set<String> = []
   private static let sessionTimeout: TimeInterval = 30 * 60
   private var ratingObservation: AnyCancellable?
+  private var avoidObservation: AnyCancellable?
   /// Bumped whenever the user starts something new; a mix built in the
   /// meantime is stale.
   private var startGeneration = 0
@@ -252,6 +257,15 @@ class PlayerViewModel: ObservableObject {
       self?.ratingObservation = RatingStore.shared.$ratings
         .receive(on: DispatchQueue.main)
         .sink { [weak self] _ in self?.updateRatingCommands() }
+      // Avoiding the song playing, or its artist, skips it, wherever it was
+      // avoided on this device.
+      self?.avoidObservation = RatingStore.shared.avoided
+        .sink { [weak self] id in
+          guard let self, !self.isLiveRadio,
+            id == self.nowPlayingId || id == NowPlayingTarget.current?.artistId
+          else { return }
+          self.nextSong(userInitiated: true, leaving: true)
+        }
       self?.starObservation = StarStore.shared.$stars
         .receive(on: DispatchQueue.main)
         .sink { [weak self] _ in self?.updateHeart() }
@@ -371,6 +385,7 @@ class PlayerViewModel: ObservableObject {
     self.publishNowPlaying(
       title: song.songName ?? "",
       artist: song.artistName ?? "",
+      album: song.albumName ?? "",
       duration: self.totalDuration)
     // Nothing is attached yet, so the restored position is published here.
     if !playAudio {
@@ -499,6 +514,7 @@ class PlayerViewModel: ObservableObject {
     let gen = playGeneration
     cancelSettle()
     pendingStart = PendingStart()
+    let wasPlaying = isPlaying
     MainActor.assumeIsolated { publishSiriTarget() }
     RequestLog.shared.note(
       "audio activate \(gen) playing=\(isPlaying) item=\(playerItem != nil)")
@@ -546,21 +562,20 @@ class PlayerViewModel: ObservableObject {
           let song = self.nowPlaying
         {
           let trackId = song.id
-          if self.reloadedFailedTrackId != trackId {
+          if self.isLiveRadio {
+            // A station has no next song to skip to; each Play connects again.
+            self.reloadRadioItem()
+          } else if self.reloadedFailedTrackId != trackId {
             self.reloadedFailedTrackId = trackId
-            if self.isLiveRadio {
-              self.reloadRadioItem()
-            } else {
-              // A song that was under way picks up where it broke, one that
-              // never started where it was meant to begin.
-              self.isPlaying = true
-              self.resumedAtListened = self.secondsListened
-              self.loadItem(
-                at: self.lastObservedTime > 5
-                  ? floor(self.lastObservedTime) : self.pendingStartPosition)
-              self.updateNowPlayingInfo(progress: self.progress, rate: 1.0)
-              return
-            }
+            // A song that was under way picks up where it broke, one that
+            // never started where it was meant to begin.
+            self.isPlaying = true
+            self.resumedAtListened = self.secondsListened
+            self.loadItem(
+              at: self.lastObservedTime > 5
+                ? floor(self.lastObservedTime) : self.pendingStartPosition)
+            self.updateNowPlayingInfo(progress: self.progress, rate: 1.0)
+            return
           } else {
             // The failed item may already be counted, which would leave the
             // skip's guard with nothing to do and the player stuck.
@@ -573,7 +588,9 @@ class PlayerViewModel: ObservableObject {
         self.player?.play()
         self.announceNowPlaying()
         self.reportPlayback(.playing)
-        self.armLoadWatchdog()
+        // A repeated Play (cars send one while a song is silent) keeps the
+        // pending deadline instead of pushing it back.
+        if !wasPlaying || !self.isLoadWatchdogPending { self.armLoadWatchdog() }
 
         self.isFinished = false
         self.isPlaying = true
@@ -670,6 +687,8 @@ class PlayerViewModel: ObservableObject {
       lastObservedTime = target
       loadItem(at: target)
     } else {
+      // A short jump forward is not heard either.
+      lastObservedTime = target
       player?.seek(
         to: CMTime(seconds: target - streamOffset, preferredTimescale: CMTimeScale(NSEC_PER_SEC)))
       // A fresh grace period from the new position.
@@ -681,15 +700,16 @@ class PlayerViewModel: ObservableObject {
   }
 
   func cyclePlaybackMode() {
-    if self.playbackMode == PlaybackMode.defaultPlayback {
-      self.playbackMode = PlaybackMode.repeatAlbum
-    } else if self.playbackMode == PlaybackMode.repeatAlbum {
-      self.playbackMode = PlaybackMode.repeatOnce
-    } else {
-      self.playbackMode = PlaybackMode.defaultPlayback
+    switch playbackMode {
+    case PlaybackMode.defaultPlayback: setPlaybackMode(PlaybackMode.repeatAlbum)
+    case PlaybackMode.repeatAlbum: setPlaybackMode(PlaybackMode.repeatOnce)
+    default: setPlaybackMode(PlaybackMode.defaultPlayback)
     }
+  }
 
-    UserDefaultsManager.playbackMode = self.playbackMode
+  func setPlaybackMode(_ mode: String) {
+    playbackMode = mode
+    UserDefaultsManager.playbackMode = mode
     precacheUpcoming()
   }
 
@@ -764,12 +784,23 @@ class PlayerViewModel: ObservableObject {
         let service = SmartPlaybackService.shared
         songs = byArtist(
           online ? await service.loadCachedLibrary().songs : await service.offlinePlayableSongs())
-        if online, songs.isEmpty { songs = byArtist(await service.syncSongLibrary()) }
-        // The sync may have failed because the link went.
-        if songs.isEmpty { songs = byArtist(await service.offlinePlayableSongs()) }
+        if online, songs.isEmpty {
+          songs = byArtist(await service.syncSongLibrary())
+          // The sync may have failed because the link went.
+          if songs.isEmpty { songs = byArtist(await service.offlinePlayableSongs()) }
+        }
         songs.shuffle()
       }
       return .artist(id: id, name: name, songs: songs)
+    }
+  }
+
+  /// Plays songs similar to the artist's, unless the user started something
+  /// else meanwhile; false when the server had none.
+  @MainActor func playArtistRadio(id: String, name: String) async -> Bool {
+    await playWhenBuilt {
+      let songs = (try? await RadioService.shared.getSimilarSongs(id: id)) ?? []
+      return SongCollection.artistRadio(id: id, name: name, songs: songs)
     }
   }
 
@@ -856,12 +887,15 @@ class PlayerViewModel: ObservableObject {
     setNowPlaying()
   }
 
-  func nextSong(userInitiated: Bool = false) {
+  /// `leaving` moves on to another song even where repeat would play this
+  /// one again: an avoided song is never repeated.
+  func nextSong(userInitiated: Bool = false, leaving: Bool = false) {
     guard !isLiveRadio else { return }
     if userInitiated {
       logSkipIfAbandoned()
     }
     reportStopped()
+    if leaving { return leaveSong() }
 
     let isLast = activeQueueIdx >= queue.count - 1
     switch playbackMode {
@@ -877,6 +911,22 @@ class PlayerViewModel: ObservableObject {
         activeQueueIdx += 1
         setNowPlaying()
       }
+    }
+  }
+
+  /// Plays the next entry that is another song, around the queue under
+  /// repeat; with none, the song falls silent and Keep Playing continues or
+  /// playback stops.
+  private func leaveSong() {
+    let left = nowPlayingId
+    let after = Array(activeQueueIdx + 1..<queue.count)
+    let around = playbackMode == PlaybackMode.repeatAlbum ? Array(0..<activeQueueIdx) : []
+    if let next = (after + around).first(where: { queue[$0].id != left }) {
+      activeQueueIdx = next
+      setNowPlaying()
+    } else {
+      pause()
+      autoPlayOrStop()
     }
   }
 
@@ -935,5 +985,11 @@ extension PlayerViewModel {
   var sourceName: String {
     guard let song = nowPlaying else { return "" }
     return song.playbackOrigin.isMix ? "Smart Mix" : song.contextName ?? ""
+  }
+
+  /// What Up Next continues: a mix says whether Keep Playing extends it.
+  var upNextSource: String {
+    guard isSmartMix else { return sourceName }
+    return UserDefaultsManager.keepPlaying ? "Smart Mix · Keep Playing on" : "Smart Mix"
   }
 }

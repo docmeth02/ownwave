@@ -55,6 +55,13 @@ struct WatchView: View {
       albumViewModel.fetchDownloadedAlbums()
       await albumViewModel.loadRecentAlbums()
     }
+    // The system reports no transfer progress by itself; the bars follow it here.
+    .task(id: link.sends.isEmpty) {
+      while !link.sends.isEmpty, !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(2))
+        link.sends.map(\.id).forEach { link.updateProgress($0) }
+      }
+    }
   }
 
   // MARK: - Status
@@ -69,7 +76,7 @@ struct WatchView: View {
           HStack(spacing: 6) {
             Circle()
               .fill(
-                link.isReachable && link.isAppInstalled ? Color.floDownloaded : palette.secondary
+                link.isPaired && link.isAppInstalled ? Color.floDownloaded : palette.secondary
               )
               .frame(width: 7, height: 7)
             Text(statusLine)
@@ -90,7 +97,8 @@ struct WatchView: View {
   private var statusLine: String {
     if !link.isPaired { return "No watch paired" }
     if !link.isAppInstalled { return "Ownwave is not on this watch" }
-    return link.isReachable ? "Reachable" : "Not reachable right now"
+    // Reachable only while the app is in front; transfers go on without it.
+    return link.isReachable ? "App open on the watch" : "Connected"
   }
 
   // MARK: - Sign-in and settings
@@ -133,7 +141,7 @@ struct WatchView: View {
     Toggle(isOn: $shareSettings) {
       VStack(alignment: .leading, spacing: 2) {
         Text("Share settings").font(.rowTitle.weight(.semibold))
-        Text("Bitrates and Keep Playing follow this iPhone")
+        Text("Bitrates, Keep Playing and cellular downloads follow this iPhone")
           .font(.rowSubtitle)
           .foregroundStyle(palette.secondary)
       }
@@ -154,11 +162,21 @@ struct WatchView: View {
       SectionTitle("On the watch")
       ForEach(collections) { collection in
         let kbps = collection.kbps.map { " · \($0) kbps" } ?? ""
+        let left = collection.downloading ?? 0
         ItemRow(
           art: .cover(albumId: collection.id), title: collection.name,
-          subtitle: counted(collection.songs, "song") + kbps, artSize: 44
+          subtitle: left > 0
+            ? "Downloading on the watch" : counted(collection.songs, "song") + kbps,
+          artSize: 44
         ) {
-          Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.floDownloaded)
+          if left > 0 {
+            Text("\(collection.songs * 100 / (collection.songs + left))%")
+              .font(.rowSubtitle)
+              .monospacedDigit()
+              .foregroundStyle(palette.secondary)
+          } else {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.floDownloaded)
+          }
         }
         .card()
       }
@@ -269,5 +287,11 @@ private struct SendRow: View {
     }
     .padding(.vertical, 8)
     .card()
+    // A send that hangs (a watch app reinstalled meanwhile) can go again.
+    .contextMenu {
+      Button("Stop Sending", systemImage: "xmark", role: .destructive) {
+        WatchLink.shared.stopSend(send.id)
+      }
+    }
   }
 }
