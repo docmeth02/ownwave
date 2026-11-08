@@ -7,149 +7,141 @@ import SwiftUI
 
 struct WatchSettingsView: View {
   @EnvironmentObject var authViewModel: AuthViewModel
-  @EnvironmentObject var floooViewModel: FloooViewModel
+  @EnvironmentObject var downloads: DownloadSession
+  @ObservedObject private var connectivity = ConnectivityMonitor.shared
 
   // Stored values, so settings the iPhone applies refresh the rows. A bitrate
   // is read through offeredBitRate, as UserDefaultsManager reads it.
-  @AppStorage(UserDefaultsKeys.keepPlaying) private var keepPlaying = false
+  @AppStorage(UserDefaultsKeys.keepPlaying)
+  private var keepPlaying = UserDefaultsManager.keepPlaying
   @AppStorage(UserDefaultsKeys.enableMaxBitRate) private var maxBitRate: String?
   @AppStorage(UserDefaultsKeys.downloadBitRate) private var downloadBitRate: String?
-  @AppStorage(UserDefaultsKeys.downloadOverCellular) private var downloadOverCellular = false
-  @AppStorage(UserDefaultsKeys.settingsFollowPhone) private var settingsFollowPhone = false
+  @AppStorage(UserDefaultsKeys.downloadOverCellular)
+  private var downloadOverCellular = UserDefaultsManager.downloadOverCellular
+  @AppStorage(UserDefaultsKeys.settingsFollowPhone)
+  private var settingsFollowPhone = UserDefaultsManager.settingsFollowPhone
   @AppStorage(UserDefaultsKeys.streamCacheMaxSize)
   private var cacheLimit = Int(UserDefaultsManager.streamCacheMaxSize)
 
+  @State private var storage = StorageUsage()
+  @State private var storageChanges = 0
   @State private var showLogoutAlert = false
   @State private var showClearAlert = false
   @State private var showClearCacheAlert = false
   @State private var showRebuildHistoryAlert = false
 
+  private static let bitRates = TranscodingSettings.bitRates.map {
+    ($0, TranscodingSettings.label($0))
+  }
+  private static let cacheLimits = StreamCacheManager.cacheLimits.map { (Int($0.bytes), $0.label) }
+
   var body: some View {
     List {
-      Section {
-        infoRow("URL", UserDefaultsManager.serverBaseURL)
-      } header: {
-        FloSectionHeader("Server")
-      }
-
-      Section {
-        Toggle(isOn: $keepPlaying) {
-          VStack(alignment: .leading, spacing: 1) {
-            Text("Keep Playing")
-              .font(.floRow)
-            Text("Smart Shuffle continues when the queue ends")
-              .font(.caption2)
-              .foregroundStyle(Color.floSecondary)
-          }
-        }
-        .tint(.floLilac)
-        .floRow()
-        .disabled(settingsFollowPhone)
-      } header: {
-        FloSectionHeader("Playback")
-      } footer: {
-        followsPhone
-      }
+      server
+        .padding(.vertical, 8)
+        .joinedRow(.alone)
 
       Section {
         Group {
-          bitRatePicker("Streaming", stored: $maxBitRate)
-          bitRatePicker("Downloads", stored: $downloadBitRate)
+          Toggle(isOn: $keepPlaying) {
+            IconRowLabel(title: "Keep Playing", systemImage: "infinity")
+          }
+          .joined(.first)
+          ChoiceRow(
+            title: "Streaming", systemImage: "wifi", options: Self.bitRates,
+            selection: offered($maxBitRate)
+          )
+          .joined(.middle)
+          ChoiceRow(
+            title: "Downloads", systemImage: "arrow.down.circle", options: Self.bitRates,
+            selection: offered($downloadBitRate)
+          )
+          .joined(.middle)
+          // The iPhone sends albums at the bitrate the watch last reported.
+          .onChange(of: downloadBitRate) { PhoneLink.shared.publishState() }
           Toggle(isOn: $downloadOverCellular) {
-            VStack(alignment: .leading, spacing: 1) {
-              Text("Cellular Downloads")
-                .font(.floRow)
-              Text("Wi-Fi and iPhone are used first")
-                .font(.caption2)
-                .foregroundStyle(Color.floSecondary)
-            }
+            IconRowLabel(title: "Cellular downloads", systemImage: "cellularbars")
           }
-          .tint(.floLilac)
-          .floRow()
+          .joined(.last)
+          // A value the iPhone applies restarts the downloads there.
+          .onChange(of: downloadOverCellular) {
+            if !settingsFollowPhone { DownloadSession.shared.cellularAccessChanged() }
+          }
         }
+        .tint(Dusk.fill)
         .disabled(settingsFollowPhone)
-        // A value the iPhone applies restarts the downloads there.
-        .onChange(of: downloadOverCellular) {
-          if !settingsFollowPhone { DownloadSession.shared.cellularAccessChanged() }
-        }
+        footer(
+          settingsFollowPhone
+            ? "Follows your iPhone"
+            : "Keep Playing continues with Smart Shuffle when the queue ends. Cellular is used only without Wi-Fi or iPhone."
+        )
       } header: {
-        FloSectionHeader("Bitrate & Data")
-      } footer: {
-        followsPhone
+        SectionHeader("Playback")
       }
 
       Section {
-        Picker("Limit", selection: $cacheLimit) {
-          ForEach(StreamCacheManager.cacheLimits, id: \.bytes) {
-            Text($0.label).tag(Int($0.bytes))
-          }
+        storageBar
+          .padding(.top, 9)
+          .padding(.bottom, 6)
+          .joinedRow(.first)
+        Group {
+          ChoiceRow(title: "Cache limit", options: Self.cacheLimits, selection: $cacheLimit)
+            .joinedRow(.middle, hairlineInset: WatchLayout.joinedRowInsets.leading)
+            .onChange(of: cacheLimit) {
+              // Trims the cache at once.
+              StreamCacheManager.shared.setLimit(Int64(cacheLimit))
+              storageChanges += 1
+            }
+          actionRow("Clear Cache") { showClearCacheAlert = true }
+            .joinedRow(.middle, hairlineInset: WatchLayout.joinedRowInsets.leading)
+          actionRow("Clear Downloads") { showClearAlert = true }
+            .joinedRow(.last, hairlineInset: WatchLayout.joinedRowInsets.leading)
         }
-        .tint(.floLilac)
-        .floRow()
-        .onChange(of: cacheLimit) {
-          // Trims the cache at once.
-          StreamCacheManager.shared.setLimit(Int64(cacheLimit))
-          floooViewModel.getLocalStorageInformation()
-        }
-
-        infoRow("Cache Used", floooViewModel.streamCacheSize)
-
-        actionRow("Clear Cache", systemImage: "trash") {
-          showClearCacheAlert = true
-        }
-      } header: {
-        FloSectionHeader("Streaming Cache")
-      }
-
-      Section {
-        infoRow(
-          "Downloaded",
-          counted(floooViewModel.downloadedAlbums, "album") + ", "
-            + counted(floooViewModel.downloadedSongs, "song"))
-
-        infoRow("Storage Used", floooViewModel.localDirectorySize)
-
-        actionRow("Clear Downloads", systemImage: "trash") {
-          showClearAlert = true
-        }
-      } header: {
-        FloSectionHeader("Storage")
-      }
-
-      if CoreDataManager.shared.isUsingVolatileStore {
-        Section {
+        if CoreDataManager.shared.isUsingVolatileStore {
           StorageWarningRow()
         }
+      } header: {
+        SectionHeader("Storage")
       }
 
       Section {
         NavigationLink(destination: WatchDiagnosticsView()) {
-          Label {
-            Text("Diagnostics").font(.floRow)
-          } icon: {
-            Image(systemName: "waveform.path.ecg").foregroundStyle(Color.floSecondary)
+          HStack {
+            IconRowLabel(title: "Diagnostics", systemImage: "waveform.path.ecg")
+            Spacer(minLength: 4)
+            Chevron()
           }
         }
-        .floRow()
-
-        actionRow("Rebuild History", systemImage: "arrow.clockwise") {
+        .joined(.first)
+        Button {
           showRebuildHistoryAlert = true
+        } label: {
+          IconRowLabel(title: "Rebuild History", systemImage: "clock.arrow.circlepath")
         }
+        .joined(.last)
       }
 
       Section {
-        actionRow("Logout", systemImage: "rectangle.portrait.and.arrow.right") {
+        Button(role: .destructive) {
           showLogoutAlert = true
+        } label: {
+          IconRowLabel(
+            title: "Log Out", systemImage: "rectangle.portrait.and.arrow.right",
+            tint: .destructive, label: .destructive)
         }
+        .joined(.alone)
       }
     }
-    .floNavigationTitle("Settings")
-    .onAppear {
-      floooViewModel.getLocalStorageInformation()
-    }
-    .alert("Logout?", isPresented: $showLogoutAlert) {
+    .listStyle(.plain)
+    // Not 0, at which watchOS leaves the list's last row undrawn.
+    .environment(\.defaultMinListRowHeight, 1)
+    .brandNavigationTitle("Settings")
+    .measuresStorage($storage, trigger: storageChanges)
+    // Sent by Clear Downloads and by a download removed elsewhere.
+    .onReceive(downloads.downloadsRemoved) { storageChanges += 1 }
+    .alert("Log Out?", isPresented: $showLogoutAlert) {
       Button("Cancel", role: .cancel) {}
-      Button("Logout", role: .destructive) {
+      Button("Log Out", role: .destructive) {
         authViewModel.logout()
       }
     } message: {
@@ -159,7 +151,7 @@ struct WatchSettingsView: View {
       Button("Cancel", role: .cancel) {}
       Button("Clear", role: .destructive) {
         StreamCacheManager.shared.clearCache()
-        floooViewModel.getLocalStorageInformation()
+        storageChanges += 1
       }
     } message: {
       Text("All cached streams will be removed.")
@@ -175,47 +167,143 @@ struct WatchSettingsView: View {
     .alert("Clear Downloads?", isPresented: $showClearAlert) {
       Button("Cancel", role: .cancel) {}
       Button("Clear", role: .destructive) {
-        floooViewModel.deleteAllDownloads()
+        DownloadStore.removeAllDownloads()
       }
     } message: {
       Text("All downloaded music will be removed.")
     }
   }
 
-  @ViewBuilder private var followsPhone: some View {
-    if settingsFollowPhone {
-      Text("Follows your iPhone")
-        .font(.caption2)
-        .foregroundStyle(Color.floSecondary)
+  /// The server's address, with a dot for whether it answers.
+  private var server: some View {
+    let status = connectivity.isServerReachable ? "Reachable" : "Not reachable"
+    return HStack(spacing: 8) {
+      Image(systemName: "server.rack")
+        .font(.system(size: 14))
+        .foregroundStyle(Dusk.fill)
+        .frame(width: WatchLayout.smallThumbnail, height: WatchLayout.smallThumbnail)
+        .background(
+          RoundedRectangle(cornerRadius: WatchLayout.thumbnailRadius, style: .continuous)
+            .fill(Dusk.tile))
+      VStack(alignment: .leading, spacing: 1) {
+        Text(ServerAccount.authority)
+          .font(.rowTitle)
+        HStack(spacing: 4) {
+          StatusDot(color: connectivity.isServerReachable ? .downloaded : Dusk.secondary)
+          // A server at the root of its host has no path to show.
+          Text(ServerAccount.path.isEmpty ? status : ServerAccount.path)
+        }
+        .font(.meta)
+        .foregroundStyle(Dusk.secondary)
+      }
+      .lineLimit(1)
+      Spacer(minLength: 0)
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityValue(status)
+  }
+
+  /// The cache and the downloads against the room left, with a legend.
+  private var storageBar: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      StorageBar(
+        usage: storage,
+        parts: [
+          .init(color: Dusk.fill, bytes: storage.cache),
+          .init(color: .downloaded, bytes: storage.downloads),
+        ])
+      // One key under the other when they do not fit side by side.
+      ViewThatFits(in: .horizontal) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) { legend }
+        VStack(alignment: .leading, spacing: 2) { legend }
+      }
+      .font(.meta)
+      .foregroundStyle(Dusk.secondary)
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  @ViewBuilder private var legend: some View {
+    key("Cache", storage.cache, Dusk.fill)
+    key("Downloads", storage.downloads, .downloaded)
+  }
+
+  private func key(_ title: String, _ bytes: Int64, _ color: Color) -> some View {
+    HStack(spacing: 4) {
+      StatusDot(color: color)
+      Text("\(title) \(bytes.fileSize)")
     }
   }
 
-  private func bitRatePicker(_ title: String, stored: Binding<String?>) -> some View {
-    let selection = Binding(
+  private func footer(_ text: String) -> some View {
+    Text(text)
+      .font(.caption2)
+      .foregroundStyle(Dusk.secondary)
+      .listRowBackground(Color.clear)
+      .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+  }
+
+  /// A stored bitrate as its choices show it, as UserDefaultsManager reads it.
+  private func offered(_ stored: Binding<String?>) -> Binding<String> {
+    Binding(
       get: { TranscodingSettings.offeredBitRate(stored.wrappedValue) },
       set: { stored.wrappedValue = $0 })
-    return Picker(title, selection: selection) {
-      ForEach(TranscodingSettings.bitRates, id: \.self) { rate in
-        Text(rate == TranscodingSettings.sourceBitRate ? "Original" : "\(rate) kbps")
-          .tag(rate)
+  }
+
+  private func actionRow(_ title: String, action: @escaping () -> Void) -> some View {
+    Button(role: .destructive, action: action) {
+      IconRowLabel(title: title, label: .destructive)
+    }
+  }
+}
+
+/// A setting with a few values: its title and the chosen value, opening the
+/// list of values.
+private struct ChoiceRow<Value: Hashable>: View {
+  let title: String
+  var systemImage: String?
+  let options: [(Value, String)]
+  @Binding var selection: Value
+
+  var body: some View {
+    NavigationLink {
+      ChoiceList(title: title, options: options, selection: $selection)
+    } label: {
+      // The value goes under the title when both do not fit on one line.
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 4) {
+          label.fixedSize()
+          Spacer(minLength: 4)
+          value.fixedSize()
+          Chevron()
+        }
+        HStack(spacing: 4) {
+          VStack(alignment: .leading, spacing: 1) {
+            label
+            value.padding(.leading, systemImage == nil ? 0 : IconRowLabel.titleInset)
+          }
+          Spacer(minLength: 4)
+          Chevron()
+        }
       }
     }
-    .tint(.floLilac)
-    .floRow()
   }
 
-  private func infoRow(_ label: String, _ value: String) -> some View {
-    FloInfoRow(label, value).floRow()
-  }
+  private var label: some View { IconRowLabel(title: title, systemImage: systemImage) }
 
-  private func actionRow(
-    _ title: String, systemImage: String, action: @escaping () -> Void
-  ) -> some View {
-    Button(role: .destructive, action: action) {
-      Label(title, systemImage: systemImage)
-        .font(.floRow)
-        .foregroundStyle(Color.floDestructive)
-    }
-    .floRow()
+  private var value: some View {
+    Text(options.first { $0.0 == selection }?.1 ?? "")
+      .font(.meta)
+      .foregroundStyle(Dusk.secondary)
+  }
+}
+
+extension View {
+  /// A Settings row joined on its group's platter, its hairline under the
+  /// title past the icon.
+  fileprivate func joined(_ position: RowPosition) -> some View {
+    joinedRow(
+      position,
+      hairlineInset: WatchLayout.joinedRowInsets.leading + IconRowLabel.titleInset)
   }
 }

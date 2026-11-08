@@ -17,7 +17,6 @@ struct FillButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(.buttonLabel)
-      .tracking(Font.buttonTracking(17))
       // A cover tint is light in dark mode and dark in light mode, like the
       // fill, so the palette's ink suits both.
       .foregroundStyle(palette.ink)
@@ -39,7 +38,6 @@ struct PlatterButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(.buttonLabel)
-      .tracking(Font.buttonTracking(17))
       .foregroundStyle(palette.text)
       .frame(maxWidth: .infinity)
       .frame(height: height)
@@ -63,5 +61,22 @@ struct CircleButtonStyle: ButtonStyle {
       .frame(width: size, height: size)
       .background(palette.surface, in: Circle())
       .opacity(configuration.isPressed ? 0.7 : 1)
+  }
+}
+
+/// A 40 pt round glass button: the chevrons and the song's •••.
+struct GlassCircle: View {
+  let systemImage: String
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) { Self.label(systemImage) }.buttonStyle(.plain)
+  }
+
+  static func label(_ systemImage: String) -> some View {
+    Image(systemName: systemImage)
+      .font(.system(size: 17, weight: .semibold))
+      .frame(width: 40, height: 40)
+      .glassEffect(.regular.interactive(), in: Circle())
   }
 }

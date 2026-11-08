@@ -24,6 +24,8 @@ import WatchKit
   private let session = WCSession.default
   let receiver = PhoneLinkReceiver()
   private var lastState: Link.WatchState?
+  // Inventories can finish out of order; only the newest publish sends.
+  private var publishGeneration = 0
   private var heldTasks: [WKWatchConnectivityRefreshBackgroundTask] = []
   private var observations: [NSKeyValueObservation] = []
   private var downloads: AnyCancellable?
@@ -97,8 +99,11 @@ import WatchKit
     let account = PhoneLinkReceiver.signedInAccount()
     let downloading = DownloadSession.shared.jobs.filter { !$0.failed }
       .reduce(into: [String: Int]()) { $0[$1.collectionId, default: 0] += 1 }
+    publishGeneration += 1
+    let generation = publishGeneration
     Task {
       var state = await Self.inventory(downloading: downloading)
+      guard generation == self.publishGeneration else { return }
       state.account = account
       state.downloadBitRate = downloadBitRate
       state.incoming = incoming
@@ -141,6 +146,12 @@ import WatchKit
       {
         UserDefaultsManager.downloadOverCellular = cellular
         DownloadSession.shared.cellularAccessChanged()
+      }
+      if let variety = phone.mixVariety.flatMap(MixRanker.Variety.init) {
+        UserDefaultsManager.mixVariety = variety
+      }
+      if let showMixReasons = phone.showMixReasons {
+        UserDefaultsManager.showMixReasons = showMixReasons
       }
     }
     UserDefaultsManager.settingsFollowPhone = phone.share
@@ -227,11 +238,7 @@ import WatchKit
       return state
     }
     state.musicBytes = await bytes
-    // The volume's available capacity can be negative on watchOS; the file
-    // system's free size cannot.
-    let system = try? FileManager.default.attributesOfFileSystem(
-      forPath: URL.documentsDirectory.path)
-    state.freeBytes = max(0, (system?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0)
+    state.freeBytes = AppPlatform.freeBytes()
     return state
   }
 }

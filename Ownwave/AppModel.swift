@@ -15,6 +15,8 @@ final class AppModel: ObservableObject {
   let auth = AuthViewModel()
   let player = PlayerViewModel()
   let albums = AlbumViewModel()
+  /// The stations, one list for every screen and the car.
+  let radios = RadiosViewModel()
 
   @Published var isNowPlayingPresented = false
   @Published private(set) var toast: Toast?
@@ -36,6 +38,8 @@ final class AppModel: ObservableObject {
     // A logout ends a tour; `tourSeen` is only set at its end, so it starts
     // over after the next login instead of halfway.
     Self.onLogout { AppModel.shared.tour = nil }
+    // The next account must not see this one's stations.
+    Self.onLogout { AppModel.shared.radios.reset() }
   }
 
   /// Runs `action` on the main actor after every logout.
@@ -62,51 +66,33 @@ final class AppModel: ObservableObject {
     toast = nil
   }
 
-  /// The liked songs as last listed, less those unliked since, which leave
-  /// at once. Views showing them observe StarStore for those changes.
-  var likedSongs: [Song] { albums.starredSongs.filter { player.isStarred($0) } }
-  /// Liked albums and artists out of the library lists, StarStore's edits
-  /// over their listed stars, as on the watch.
-  var likedAlbums: [Album] {
-    albums.albums.filter { StarStore.shared.isStarred($0.id, listed: $0.starred) }
-  }
-  var likedArtists: [Artist] {
-    albums.artists.filter { StarStore.shared.isStarred($0.id, listed: $0.starred) }
-  }
-
-  /// The album's whole track list from the server: an album screen may show
-  /// only the songs downloaded here. Without the server, the songs known.
-  func songs(of album: Album) async -> [Song] {
-    guard ConnectivityMonitor.shared.canReachServer else { return album.songs }
-    // An empty answer (the album gone from the server) keeps what is known.
-    guard let songs = try? await LibraryAPI.getSongFromAlbum(id: album.id),
-      !songs.isEmpty
-    else { return album.songs }
-    return songs
-  }
+  /// The liked lists for the screens and the car, by the view model's rule.
+  var likedSongs: [Song] { albums.likedSongs(player) }
+  var likedAlbums: [Album] { albums.likedAlbums }
+  var likedArtists: [Artist] { albums.likedArtists }
 
   /// Downloads the songs of an album the phone does not have yet.
   func download(_ album: Album) {
-    var album = album
-    let account = AuthService.shared.accountKey
-    Task {
-      album.songs = await songs(of: album)
-      // A logout meanwhile: these are the previous account's songs.
-      guard AuthService.shared.accountKey == account else { return }
-      guard !album.songs.isEmpty else { return show("Not available offline") }
-      let onPhone = DownloadStore.downloadedMediaFileIds(collectionId: album.id)
-      guard album.songs.contains(where: { !onPhone.contains($0.playbackID) }) else {
-        return show("Already on this iPhone")
-      }
-      DownloadSession.shared.enqueue(album)
+    Task { announce(await CollectionDownload.start(album)) }
+  }
+
+  /// Downloads a playlist with its mosaic cover.
+  func download(_ playlist: Playlist) {
+    Task { announce(await CollectionDownload.start(playlist)) }
+  }
+
+  private func announce(_ outcome: CollectionDownload.Outcome) {
+    switch outcome {
+    case .ready:
       let bitRate = UserDefaultsManager.downloadBitRate
       if AppPlatform.isOnCellular, !UserDefaultsManager.downloadOverCellular {
         show("Downloads when on Wi-Fi")
       } else {
-        show(
-          bitRate == TranscodingSettings.sourceBitRate
-            ? "Downloading in original quality" : "Downloading at \(bitRate) kbps")
+        show("Downloading \(TranscodingSettings.phrase(bitRate))")
       }
+    case .unavailable: show(.notAvailableOffline)
+    case .downloaded: show("Already on this iPhone")
+    case .accountChanged, .underway: break
     }
   }
 
@@ -131,24 +117,34 @@ final class AppModel: ObservableObject {
     if await player.playArtist(id: id, name: name) { isNowPlayingPresented = true }
   }
 
+  /// Songs similar to the artist's; the outcome tells why none played.
+  func playArtistRadio(_ artist: Artist) async -> PlayerViewModel.RadioOutcome {
+    let outcome = await player.playArtistRadio(id: artist.id, name: artist.name)
+    if outcome == .played { isNowPlayingPresented = true }
+    return outcome
+  }
+
   /// A station is a live stream, so none plays while streaming is off on
   /// cellular.
   var isRadioBlocked: Bool { TranscodingSettings.streamingBitRate == nil }
 
   func play(_ radio: Radio) {
-    guard !isRadioBlocked else { return show("Streaming on cellular is off") }
+    guard !isRadioBlocked else { return show(.streamingBlocked) }
     if player.playRadioItem(radio: radio) { isNowPlayingPresented = true }
   }
 
-  /// Plays what Siri, Shortcuts or the Action Button asked for. Logged out,
-  /// the request is dropped.
-  func takePlayRequest() {
-    guard let request = PlayRequest.take(), auth.isLoggedIn else { return }
-    Task {
+  /// Plays what Siri, Shortcuts, the Action Button or a widget asked for
+  /// while the intent waits, so it also plays on a locked phone. The player is
+  /// called directly, as the car does, so Now Playing does not open over the
+  /// lock screen.
+  func perform(_ request: PlayRequest) async throws {
+    // Signed out, a stale cache would build a mix the app cannot play.
+    guard auth.isLoggedIn else { throw PlayFailure.signedOut }
+    let played =
       switch request {
-      case .something: await playSomething()
-      case .artist(let id, let name): await playArtist(id: id, name: name)
+      case .something: await player.playSomething()
+      case .artist(let id, let name): await player.playArtist(id: id, name: name)
       }
-    }
+    if !played { throw PlayFailure.nothingPlayed }
   }
 }

@@ -1,6 +1,6 @@
 //
 //  Song.swift
-//  flo
+//  Ownwave
 //
 
 import Foundation
@@ -200,6 +200,11 @@ extension Song {
   /// The id the queue, the server's play log and the ratings use for a song.
   var playbackID: String {
     mediaFileId.isEmpty ? id : mediaFileId
+  }
+
+  /// An album's track order: by disc, then by track.
+  static func albumOrder(_ lhs: Song, _ rhs: Song) -> Bool {
+    (lhs.discNumber, lhs.trackNumber) < (rhs.discNumber, rhs.trackNumber)
   }
 
   /// Whether the song is by this artist: by id, or by the same artist as

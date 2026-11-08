@@ -1,6 +1,6 @@
 //
 //  SmartPlaybackService.swift
-//  flo
+//  Ownwave
 //
 
 import CoreData
@@ -13,14 +13,15 @@ import Foundation
 final class SmartPlaybackService {
   static let shared = SmartPlaybackService()
 
-  /// Playback context for auto-continue: biases results toward the genre and
-  /// artist of the song that just finished, away from its album.
+  /// Playback context for auto-continue: biases results toward the artist of
+  /// the song that just finished, away from its album.
   struct Seed {
     let artist: String
     let albumId: String
   }
 
-  /// What a continuation knows about the session it continues.
+  /// What a continuation knows about the session it continues; its anchor
+  /// genres bias the results toward the session's genres.
   struct KeepPlayingContext {
     let seed: Seed
     let anchorGenres: Set<String>
@@ -169,7 +170,8 @@ final class SmartPlaybackService {
     var rng = SplitMix64(seed: seed)
 
     let started = DispatchTime.now().uptimeNanoseconds
-    let (picked, record) = MixRanker().rank(
+    let ranker = MixRanker(config: MixRanker.Config(variety: UserDefaultsManager.mixVariety))
+    let (picked, record) = ranker.rank(
       library: songs, index: index, affinity: await affinity, journal: await journal,
       pendingPlays: pendingPlays, recentPlays: await recentPlays, ratings: ratings,
       starred: starred, likedAlbums: liked.albums, likedArtists: liked.artists, mode: mode,

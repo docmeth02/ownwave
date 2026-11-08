@@ -33,8 +33,8 @@ import Foundation
     }
   }
 
-  private static let jobFile = JobFile<Job>(
-    fileURL: URL.applicationSupportDirectory.appendingPathComponent("watch-sends.json"),
+  private static let jobFile = JSONFile<[Job]>.jobs(
+    at: URL.applicationSupportDirectory.appendingPathComponent("watch-sends.json"),
     label: "watch send jobs")
   fileprivate nonisolated static let outbox = URL.applicationSupportDirectory
     .appendingPathComponent("watch-outbox", isDirectory: true)
@@ -308,6 +308,7 @@ import Foundation
           }
         ).value
       else { return }
+      LocalFileManager.shared.excludeFromBackup(target)
       // After a logout, or once every song went: the watch keeps the album
       // without it.
       guard AuthService.shared.accountKey == account, songCount(album.id) != nil else {

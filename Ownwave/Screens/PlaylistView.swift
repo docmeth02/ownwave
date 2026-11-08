@@ -12,53 +12,39 @@ struct PlaylistView: View {
   @EnvironmentObject private var albumViewModel: AlbumViewModel
   @Environment(\.palette) private var palette
 
-  @State private var songs: [Song] = []
-  @State private var isLoaded = false
+  @StateObject private var loader = CollectionSongs()
 
-  /// The playlist with the songs shown, as the player takes it.
-  private var playable: Album {
+  /// The playlist with the songs shown, for downloading and the menu.
+  private var loaded: Playlist {
     var loaded = playlist
-    loaded.songs = songs
-    return Album(from: loaded)
+    loaded.songs = loader.songs
+    return loaded
   }
 
   var body: some View {
     ScrollView {
       VStack(spacing: 18) {
-        GlyphTile.playlist.squared(radius: 30)
-          .frame(width: 180, height: 180)
+        CoverArt(albumId: playlist.id, artId: playlist.artId, radius: 24)
+          .frame(width: 216, height: 216)
+          .shadow(color: .black.opacity(0.35), radius: 20, y: 18)
         VStack(spacing: 4) {
           Text(playlist.name)
             .font(.heroTitle)
             .multilineTextAlignment(.center)
-          Text(songs.isEmpty ? playlist.comment : songs.countAndLength)
+          Text(playlist.meta(loaded: loader.songs))
             .font(.rowSubtitle)
             .foregroundStyle(palette.secondary)
             .lineLimit(1)
         }
-        HStack(spacing: 10) {
-          Button {
-            app.play(playable)
-          } label: {
-            Label("Play", systemImage: "play.fill")
-          }
-          .buttonStyle(FillButtonStyle())
-          Button {
-            app.shuffle(playable)
-          } label: {
-            Label("Shuffle", systemImage: "shuffle").foregroundStyle(palette.accent)
-          }
-          .buttonStyle(PlatterButtonStyle())
-        }
-        if !songs.isEmpty {
+        CollectionActions(playlist: loaded, reload: loader.reload)
+        if !loader.songs.isEmpty {
           Platter {
             // A playlist can hold a song twice.
-            ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
-              let menu = MenuTarget.song(song, context: playlist.name, isFromPlaylist: true)
-              SongRow(song: song, menu: menu) {
-                app.play(playable, startingAt: index)
-              } trailing: {
-                ItemMenuButton(target: menu)
+            ForEach(Array(loader.songs.enumerated()), id: \.offset) { index, song in
+              PlaylistTrackRow(
+                song: song, menu: .song(song, context: playlist.name, isFromPlaylist: true)
+              ) {
+                app.play(Album(from: loaded), startingAt: index)
               }
             }
           }
@@ -68,12 +54,58 @@ struct PlaylistView: View {
       .padding(.bottom, 24)
     }
     .navigationBarTitleDisplayMode(.inline)
-    // Once, as an album: a return from a screen pushed on top keeps the
-    // songs, also offline.
-    .task(id: isLoaded) {
-      guard !isLoaded else { return }
-      for await songs in albumViewModel.loadSongs(of: playlist) { self.songs = songs }
-      isLoaded = !Task.isCancelled && !songs.isEmpty
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        Menu {
+          ItemMenuItems(target: .playlist(loaded))
+        } label: {
+          Image(systemName: "ellipsis")
+        }
+        .accessibilityLabel("More")
+      }
     }
+    .task(id: loader.reloads) { await loader.load { albumViewModel.loadSongs(of: playlist) } }
+  }
+}
+
+/// A playlist song: its cover, the title with a waveform in the accent
+/// while it plays, the artist, its length and the ••• menu.
+private struct PlaylistTrackRow: View {
+  let song: Song
+  let menu: MenuTarget
+  let play: () -> Void
+
+  @EnvironmentObject private var player: PlayerViewModel
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    let playing = player.isCurrent(song)
+    HStack(spacing: 12) {
+      CoverArt(albumId: song.albumId, radius: 7).frame(width: 44, height: 44)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 5) {
+          if playing {
+            Image(systemName: "waveform")
+              .font(.system(size: 13, weight: .semibold))
+              .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+          }
+          Text(song.title).lineLimit(1)
+        }
+        .font(.rowTitle)
+        .foregroundStyle(playing ? palette.accent : palette.text)
+        Text(song.artist)
+          .font(.rowSubtitle)
+          .foregroundStyle(palette.secondary)
+          .lineLimit(1)
+      }
+      Spacer(minLength: 0)
+      Text(song.duration.minuteSecond)
+        .font(.meta.monospacedDigit())
+        .foregroundStyle(palette.secondary)
+      ItemMenuButton(target: menu)
+    }
+    .padding(.vertical, 8)
+    .contentShape(Rectangle())
+    .songActions(menu, play: play)
   }
 }

@@ -16,9 +16,9 @@ final class PlaybackRulesTests: XCTestCase {
     XCTAssertTrue(service.isPermanentFailure(SubsonicError(code: 10, message: nil)))
     XCTAssertTrue(service.isPermanentFailure(SubsonicError(code: 70, message: nil)))
     XCTAssertFalse(service.isPermanentFailure(SubsonicError(code: 0, message: nil)))
-    XCTAssertTrue(service.isPermanentFailure(status(404)))
-    // Auth, timeouts, throttling and server errors are worth another try.
-    for code in [401, 403, 408, 429, 500, 503] {
+    // An HTTP status comes from a proxy in front of Navidrome, never about the
+    // item, so every one is worth another try.
+    for code in [400, 401, 403, 404, 408, 410, 429, 500, 503] {
       XCTAssertFalse(service.isPermanentFailure(status(code)), "\(code)")
     }
     XCTAssertFalse(service.isPermanentFailure(URLError(.notConnectedToInternet)))
@@ -164,6 +164,26 @@ final class PlaybackRulesTests: XCTestCase {
     XCTAssertFalse(Player.keepsStart(exhausted, isPlaying: true, platformKeeps: true))
     XCTAssertFalse(Player.keepsStart(nil, isPlaying: true, platformKeeps: true))
     XCTAssertFalse(Player.keepsStart(activating, isPlaying: true, platformKeeps: false))
+  }
+
+  /// Leaving an avoided song plays the next entry that is another song,
+  /// around the queue only under repeat all.
+  func testLeavingASongSkipsItsDuplicates() {
+    typealias Player = PlayerViewModel
+    let none = PlaybackMode.defaultPlayback
+    let all = PlaybackMode.repeatAlbum
+    let one = PlaybackMode.repeatOnce
+    let ids: [String?] = ["a", "b", "b", "c"]
+
+    XCTAssertEqual(Player.leavingIndex(ids: ids, from: 0, mode: none), 1)
+    XCTAssertEqual(Player.leavingIndex(ids: ids, from: 1, mode: none), 3)
+    XCTAssertEqual(Player.leavingIndex(ids: ids, from: 1, mode: one), 3)
+    XCTAssertNil(Player.leavingIndex(ids: ids, from: 3, mode: none))
+    XCTAssertNil(Player.leavingIndex(ids: ids, from: 3, mode: one))
+    XCTAssertEqual(Player.leavingIndex(ids: ids, from: 3, mode: all), 0)
+    XCTAssertEqual(Player.leavingIndex(ids: ["a", "b", "a"], from: 2, mode: all), 1)
+    XCTAssertNil(Player.leavingIndex(ids: ["c", "a", "b", "b"], from: 2, mode: none))
+    XCTAssertNil(Player.leavingIndex(ids: ["b", "b", "b"], from: 1, mode: all))
   }
 
   func testBitRatesNoLongerOfferedReadAsTheDefault() {

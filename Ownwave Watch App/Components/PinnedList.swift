@@ -5,39 +5,92 @@
 
 import SwiftUI
 
-/// List sections for a library list with pins: the pinned items on top,
-/// then a hairline, the `allLabel` and every item, the pinned ones again in
-/// their place. Without pins only the full list shows.
-struct PinnedList<Item: Identifiable, Row: View>: View where Item.ID == String {
+/// List sections for a library list with pins: the pinned items under
+/// "Pinned", then every item, the pinned ones again in their place, under
+/// `allLabel`. Without pins only the full list shows.
+struct PinnedList<Item: Identifiable, Rows: View>: View where Item.ID == String {
   @EnvironmentObject private var pinStore: PinStore
 
   let items: [Item]
   let kind: PinStore.Kind
-  let allLabel: String
-  @ViewBuilder let row: (Item, _ isPinned: Bool) -> Row
+  /// Nil when the full list brings sections of its own.
+  var allLabel: String?
+  /// The rows of `items`; `isPinnedPart` for the pinned ones on top, which
+  /// sit in a section already.
+  @ViewBuilder let rows: (_ items: [Item], _ isPinnedPart: Bool) -> Rows
 
   var body: some View {
     // A pinned item gone from the library leaves no empty section.
-    let pinned = pinStore.pinned(kind).intersection(items.map(\.id))
+    let ids = pinStore.pinned(kind)
+    let pinned = items.filter { ids.contains($0.id) }
     if pinned.isEmpty {
-      rows(items, pinned)
+      rows(items, false)
     } else {
       Section {
-        rows(items.filter { pinned.contains($0.id) }, pinned)
-      }
-      Section {
-        rows(items, pinned)
+        rows(pinned, true)
       } header: {
-        VStack(alignment: .leading, spacing: 6) {
-          Rectangle().fill(Color.floHairline).frame(height: 1)
-          FloSectionHeader(allLabel)
+        SectionHeader("Pinned")
+      }
+      if let allLabel {
+        Section {
+          rows(items, false)
+        } header: {
+          SectionHeader(allLabel)
         }
+      } else {
+        rows(items, false)
       }
     }
   }
+}
 
-  private func rows(_ items: [Item], _ pinned: Set<String>) -> some View {
-    ForEach(items) { row($0, pinned.contains($0.id)) }
+/// `row` for each item, each its own list row, joined on one platter.
+struct JoinedRows<Item: Identifiable, Row: View>: View {
+  let items: [Item]
+  @ViewBuilder let row: (Item) -> Row
+
+  var body: some View {
+    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+      row(item).joinedRow(RowPosition(index: index, count: items.count))
+    }
+  }
+}
+
+/// An album, artist, playlist or song on a joined platter: its cover or
+/// glyph, the name on up to two lines, a meta line, and the pin of a pinned
+/// item. A tap runs `open`, a hold opens its menu.
+struct LibraryRow: View {
+  @EnvironmentObject private var pinStore: PinStore
+
+  let target: MenuTarget
+  /// For a row that opens a list of its own, such as a playlist.
+  var showsChevron = false
+  @Binding var menu: MenuTarget?
+  let open: () -> Void
+
+  private var isPinned: Bool {
+    pinStore.isPinned(target)
+  }
+
+  var body: some View {
+    CoverRow(
+      tile: CoverTile(target), title: target.title, subtitle: subtitle, titleLineLimit: 2,
+      tileSize: WatchLayout.smallThumbnail
+    ) {
+      if isPinned {
+        PinGlyph()
+      } else if showsChevron {
+        Chevron()
+      }
+    }
+    .holdable(onTap: open, onHold: { menu = target })
+  }
+
+  private var subtitle: String {
+    switch target {
+    case .playlist(let playlist): songsAndLength(playlist.songCount, seconds: playlist.duration)
+    default: target.subtitle
+    }
   }
 }
 
@@ -46,6 +99,7 @@ struct PinGlyph: View {
   var body: some View {
     Image(systemName: "pin.fill")
       .font(.system(size: 13))
-      .foregroundStyle(Color.floLilac)
+      .foregroundStyle(Dusk.fill)
+      .accessibilityLabel("Pinned")
   }
 }

@@ -1,19 +1,15 @@
 //
-//  FloooViewModel.swift
-//  flo
+//  PlaybackReporter.swift
+//  Ownwave
 //
 
 import Alamofire
-import SwiftUI
+import Foundation
 
-class FloooViewModel: ObservableObject {
-  @Published var downloadedAlbums: Int = 0
-  @Published var downloadedSongs: Int = 0
-
-  @Published var localDirectorySize: String = "0 MB"
-  @Published var streamCacheSize: String = "0 MB"
-
-  static let shared = FloooViewModel()
+/// Tells the server what plays: playback states for its now playing list and
+/// scrobbles, which a submission hands to the outbox.
+final class PlaybackReporter {
+  static let shared = PlaybackReporter()
 
   private struct PlaybackReport {
     let state: PlaybackReportState
@@ -36,39 +32,6 @@ class FloooViewModel: ObservableObject {
       self?.waitingReports = []
       self?.lastPlayingReport = nil
       self?.reportPlaybackUnsupported = false
-    }
-  }
-
-  func getLocalStorageInformation() {
-    self.downloadedAlbums = CoreDataManager.shared.countRecords(entity: PlaylistEntity.self)
-    self.downloadedSongs = CoreDataManager.shared.countRecords(entity: SongEntity.self)
-
-    Task {
-      let directorySize = await LocalFileManager.shared.calculateDirectorySize()
-      let cacheSize = await StreamCacheManager.shared.calculateCacheSize()
-
-      await MainActor.run {
-        self.localDirectorySize = directorySize
-        self.streamCacheSize = bytesToMBOrGB(cacheSize)
-      }
-    }
-  }
-
-  func deleteAllDownloads() {
-    // A song still downloading would come back.
-    DownloadSession.shared.cancelAll()
-    LocalFileManager.shared.deleteDownloadedAlbums { result in
-      switch result {
-      case .success:
-        // Records go even when the media folder was already missing.
-        CoreDataManager.shared.clearDownloads()
-        DownloadSession.shared.downloadsRemoved.send()
-
-        self.getLocalStorageInformation()
-
-      case .failure(let error):
-        debugLog("deleteAllDownloads failed: \(error)")
-      }
     }
   }
 
@@ -162,7 +125,7 @@ class FloooViewModel: ObservableObject {
 
   private func processScrobble(submission: Bool, payload: ScrobblePayload) {
     // Navidrome records every scrobble for its own play counts and forwards it
-    // to Last.fm or ListenBrainz when the user linked them there, so the watch
+    // to Last.fm or ListenBrainz when the user linked them there, so the app
     // always scrobbles to the server. A submission goes through the outbox, so
     // it survives the app being killed while the request is in flight.
     if submission {

@@ -10,41 +10,31 @@ struct WatchArtistDetailView: View {
   @EnvironmentObject var playerViewModel: PlayerViewModel
   @Environment(\.showPlayer) private var showPlayer
 
-  @StateObject var artistDetailViewModel = ArtistDetailViewModel()
-
-  @State private var displayAlert: Bool = false
-  @State private var radioFailed = false
-  /// Ends with the screen, so a late answer never replaces a newer queue.
-  @State private var radioTask: Task<Void, Never>?
+  @StateObject private var radio = ArtistRadio()
   @State private var isLoadingTopSongs = false
   @State private var openedAlbum: Album?
+  @State private var openedArtist: Artist?
   @State private var menu: MenuTarget?
+
+  private static let glyphSize: CGFloat = 44
 
   let artist: Artist
 
   var body: some View {
+    let albums = albumViewModel.albums(byArtist: artist.id)
     List {
-      Section {
-        Button(action: {
-          radioTask = Task {
-            let songs = await artistDetailViewModel.fetchArtistRadio(artist: artist)
-            guard !Task.isCancelled else { return }
-            if let songs, !songs.isEmpty {
-              let radio = SongCollection.artistRadio(id: artist.id, name: artist.name, songs: songs)
-              if playerViewModel.playItem(item: radio) { showPlayer() }
-            } else {
-              radioFailed = songs == nil
-              displayAlert = true
-            }
-          }
-        }) {
-          if artistDetailViewModel.isLoadingRadio {
+      header
+        .listRowBackground(Color.clear)
+
+      HStack(spacing: 6) {
+        Button(action: { radio.start(artist, player: playerViewModel, showPlayer: showPlayer) }) {
+          if radio.isLoading {
             ProgressView()
           } else {
-            Label("Artist Radio", systemImage: "dot.radiowaves.up.forward")
+            Label("Radio", systemImage: Glyph.radio)
           }
         }
-        .capsuleRow()
+        .accessibilityLabel("Artist Radio")
 
         // Top songs online, else the artist's songs on the watch, as Siri
         // plays an artist.
@@ -58,47 +48,122 @@ struct WatchArtistDetailView: View {
           if isLoadingTopSongs {
             ProgressView()
           } else {
-            Label("Top Songs", systemImage: "music.note.list")
+            Label {
+              Text("Top Songs").minimumScaleFactor(0.8)
+            } icon: {
+              Image(systemName: "chart.line.uptrend.xyaxis")
+            }
           }
         }
-        .capsuleRow()
       }
-      .disabled(artistDetailViewModel.isLoadingRadio || playerViewModel.isGeneratingMix)
+      .buttonStyle(TileButtonStyle(alignment: .center))
+      .disabled(playerViewModel.isGeneratingMix)
+      .listRowBackground(Color.clear)
+      .listRowInsets(EdgeInsets())
 
       Section {
-        ForEach(albumViewModel.albums(byArtist: artist.id)) { album in
+        ForEach(Array(albums.enumerated()), id: \.element.id) { index, album in
           CoverRow(
             tile: .cover(albumId: album.id),
             title: album.name,
-            subtitle: album.minYear > 0 ? String(album.minYear) : ""
+            subtitle: album.minYear > 0 ? String(album.minYear) : "",
+            tileSize: WatchLayout.smallThumbnail
           )
           .holdable(onTap: { openedAlbum = album }, onHold: { menu = .album(album) })
-          .floRow()
+          .joinedRow(RowPosition(index: index, count: albums.count))
         }
       } header: {
-        FloSectionHeader("Albums")
+        SectionHeader("Albums")
       }
     }
-    .floNavigationTitle(artist.name)
+    .listStyle(.plain)
+    // Rows as low as their content, so the joined albums sit tight; 0 made
+    // watchOS skip rows.
+    .environment(\.defaultMinListRowHeight, 1)
     .navigationDestination(item: $openedAlbum) { WatchAlbumDetailView(album: $0) }
-    .itemMenu($menu)
+    // Go to Artist of another album artist's album, such as a compilation.
+    .navigationDestination(item: $openedArtist) { WatchArtistDetailView(artist: $0) }
+    .itemMenu($menu, showing: artist.id, openedArtist: $openedArtist)
     .onAppear {
       albumViewModel.fetchAlbumsByArtist(id: artist.id)
     }
-    .onDisappear { radioTask?.cancel() }
-    .alert(artist.name, isPresented: $displayAlert) {
-      Button("OK") {}
-    } message: {
-      Text(ArtistDetailViewModel.noRadioMessage(failed: radioFailed))
+    .artistRadio(radio)
+  }
+
+  /// The artist stands in for a navigation title.
+  private var header: some View {
+    HStack(spacing: WatchLayout.tileSpacing) {
+      Image(systemName: Glyph.artist)
+        .font(.system(size: 22))
+        .foregroundStyle(Dusk.fill)
+        .frame(width: Self.glyphSize, height: Self.glyphSize)
+        .background(Circle().fill(Dusk.surface2))
+      VStack(alignment: .leading, spacing: 1) {
+        Text(artist.name)
+          .font(.song)
+          .lineLimit(2)
+        if artist.albumCount > 0 {
+          Text(counted(artist.albumCount, "album"))
+            .font(.meta)
+            .foregroundStyle(Dusk.secondary)
+        }
+      }
+      Spacer(minLength: 0)
     }
+    .accessibilityElement(children: .combine)
+  }
+}
+
+/// Artist Radio started from a screen. It ends with the screen, so a late
+/// answer never replaces a queue edited meanwhile, and `.artistRadio(_:)`
+/// says why nothing played.
+@MainActor final class ArtistRadio: ObservableObject {
+  /// Which button spins: the player's `isGeneratingMix` is also set while Top
+  /// Songs or Play Something builds.
+  @Published private(set) var isLoading = false
+  /// The artist whose radio played nothing, and why.
+  @Published fileprivate var miss: (name: String, message: String)?
+  private var task: Task<Void, Never>?
+
+  func start(_ artist: Artist, player: PlayerViewModel, showPlayer: EnvironmentAction<Void>) {
+    task?.cancel()
+    task = Task {
+      isLoading = true
+      let outcome = await player.playArtistRadio(id: artist.id, name: artist.name)
+      // A newer start or the screen's end owns the state now.
+      guard !Task.isCancelled else { return }
+      isLoading = false
+      if outcome == .played { showPlayer() }
+      miss = outcome.message.map { (artist.name, $0) }
+    }
+  }
+
+  fileprivate func cancel() {
+    task?.cancel()
+    isLoading = false
   }
 }
 
 extension View {
-  /// A capsule button as a whole list row, without the row platter.
-  fileprivate func capsuleRow() -> some View {
-    buttonStyle(FloTintedButtonStyle())
-      .listRowBackground(Color.clear)
-      .listRowInsets(EdgeInsets())
+  /// Ends the screen's Artist Radio with it and shows why one played nothing.
+  func artistRadio(_ radio: ArtistRadio) -> some View {
+    modifier(ArtistRadioAlert(radio: radio))
+  }
+}
+
+private struct ArtistRadioAlert: ViewModifier {
+  @ObservedObject var radio: ArtistRadio
+
+  func body(content: Content) -> some View {
+    content
+      .onDisappear { radio.cancel() }
+      .alert(
+        radio.miss?.name ?? "",
+        isPresented: Binding(get: { radio.miss != nil }, set: { if !$0 { radio.miss = nil } })
+      ) {
+        Button("OK") {}
+      } message: {
+        Text(radio.miss?.message ?? "")
+      }
   }
 }

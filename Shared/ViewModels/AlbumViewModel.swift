@@ -1,6 +1,6 @@
 //
 //  AlbumViewModel.swift
-//  flo
+//  Ownwave
 //
 
 import Foundation
@@ -8,20 +8,22 @@ import Foundation
 class AlbumViewModel: ObservableObject {
   @Published var artists: [Artist] = []
   @Published var playlists: [Playlist] = []
-  @Published private var artistAlbums: [Album] = []
+  /// Albums by artist id and when they came, so the screens of two artists
+  /// (the phone's and the car's) never empty each other's.
+  @Published private var artistAlbums: [String: (albums: [Album], loadedAt: Date)] = [:]
   @Published var albums: [Album] = []
   @Published var starredSongs: [Song] = []
   @Published var downloadedAlbums: [Album] = []
   @Published private(set) var recentAlbums: [Album] = []
 
-  /// A library list loaded from the server and cached on the watch.
+  /// A library list loaded from the server and cached on this device.
   enum Library: String {
     case albums, artists, playlists, starredSongs
 
     /// How long a loaded list is shown again without asking the server, so
     /// popping back from a detail screen does not reload the whole list.
     /// Liked songs change from Now Playing and always reload.
-    var maxAge: TimeInterval { self == .starredSongs ? 0 : AlbumViewModel.reloadAfter }
+    var maxAge: TimeInterval { self == .starredSongs ? 0 : ListState.reloadAfter }
 
     var cacheKey: LibraryCacheManager.Key {
       switch self {
@@ -33,18 +35,11 @@ class AlbumViewModel: ObservableObject {
     }
   }
 
-  private static let reloadAfter: TimeInterval = 5 * 60
-
   /// A whole library list from the server; run on the main actor so it can
   /// tell StarStore what the list says.
   private typealias ListRequest<T> = @MainActor () async throws -> [T]
 
   @Published private(set) var listStates: [Library: ListState] = [:]
-
-  /// The artist whose albums `artistAlbums` holds, so a late answer for the
-  /// previous artist does not show on this one.
-  private var artistAlbumsId = ""
-  private var artistAlbumsLoadedAt: Date?
 
   init() {
     NotificationCenter.default.addObserver(forName: .didLogout, object: nil, queue: nil) {
@@ -57,8 +52,7 @@ class AlbumViewModel: ObservableObject {
   private func handleLogout() {
     artists = []
     playlists = []
-    artistAlbums = []
-    artistAlbumsId = ""
+    artistAlbums = [:]
     albums = []
     starredSongs = []
     recentAlbums = []
@@ -70,7 +64,7 @@ class AlbumViewModel: ObservableObject {
   }
 
   func albums(byArtist id: String) -> [Album] {
-    id == artistAlbumsId ? artistAlbums : []
+    artistAlbums[id]?.albums ?? []
   }
 
   // MARK: - Album and playlist songs
@@ -124,25 +118,56 @@ class AlbumViewModel: ObservableObject {
   /// The downloaded songs with the server's others, in disc and track order.
   static func mergeAlbumSongs(local: [Song], remote: [Song]) -> [Song] {
     let localIds = Set(local.map(\.id))
-    return (local + remote.filter { !localIds.contains($0.id) }).sorted { lhs, rhs in
-      if lhs.discNumber == rhs.discNumber {
-        return lhs.trackNumber < rhs.trackNumber
-      }
-      return lhs.discNumber < rhs.discNumber
-    }
+    return (local + remote.filter { !localIds.contains($0.id) }).sorted(by: Song.albumOrder)
   }
 
-  // MARK: - Generic cache helpers
+  // MARK: - Library lists
+
+  /// Shows the cached list right away when nothing is loaded yet, then
+  /// replaces it with the server's unless that is under way or younger than
+  /// `maxAge`, the list's own by default.
+  func fetch(_ library: Library, maxAge: TimeInterval? = nil) {
+    load(library, ifOlderThan: maxAge ?? library.maxAge)
+  }
+
+  /// Asks the server for the list whatever its state; returns once the
+  /// answer is shown.
+  @MainActor func refresh(_ library: Library) async {
+    await load(library, ifOlderThan: nil)?.value
+  }
+
+  /// The list's request, nil when `maxAge` says the list is fresh enough or
+  /// a request is under way; without `maxAge` it always asks.
+  @discardableResult
+  private func load(_ library: Library, ifOlderThan maxAge: TimeInterval?) -> Task<Void, Never>? {
+    switch library {
+    case .albums: load(library, \.albums, Self.albumsRequest, ifOlderThan: maxAge)
+    case .artists: load(library, \.artists, Self.artistsRequest, ifOlderThan: maxAge)
+    case .playlists: load(library, \.playlists, LibraryAPI.getPlaylists, ifOlderThan: maxAge)
+    case .starredSongs:
+      load(library, \.starredSongs, Self.starredSongsRequest, ifOlderThan: maxAge)
+    }
+  }
 
   /// Requests the list, assigns it and caches it on the main thread; the
   /// task ends when that is done. An empty answer is a real answer (e.g.
   /// every song unliked) and replaces the cached list too.
-  @discardableResult
-  private func requestCached<T: Codable>(
-    _ library: Library,
-    assign: @escaping ([T]) -> Void,
-    request: @escaping ListRequest<T>
-  ) -> Task<Void, Never> {
+  private func load<T: Codable>(
+    _ library: Library, _ list: ReferenceWritableKeyPath<AlbumViewModel, [T]>,
+    _ request: @escaping ListRequest<T>, ifOlderThan maxAge: TimeInterval?
+  ) -> Task<Void, Never>? {
+    if let maxAge {
+      let state = state(library)
+      if state.isLoading { return nil }
+      if let loadedAt = state.loadedAt, Date().timeIntervalSince(loadedAt) < maxAge {
+        return nil
+      }
+      if self[keyPath: list].isEmpty,
+        let cached = LibraryCacheManager.shared.load([T].self, forKey: library.cacheKey)
+      {
+        self[keyPath: list] = cached
+      }
+    }
     let cacheGeneration = LibraryCacheManager.shared.generation
     // A new attempt takes the list out of its error state.
     listStates[library] = ListState(isLoading: true)
@@ -154,68 +179,18 @@ class AlbumViewModel: ObservableObject {
       switch result {
       case .success(let items):
         debugLog("\(library.rawValue) loaded: \(items.count)")
-        assign(items)
+        self[keyPath: list] = items
         self.listStates[library] = ListState(loadedAt: Date())
         DispatchQueue.global(qos: .utility).async {
           LibraryCacheManager.shared.save(
             items, forKey: library.cacheKey, generation: cacheGeneration)
           // Siri reads the artist names for "Play <artist>" from this cache.
-          if library == .artists { FloShortcuts.updateAppShortcutParameters() }
+          if library == .artists { OwnwaveShortcuts.updateAppShortcutParameters() }
         }
       case .failure:
         self.listStates[library] = ListState(failed: true)
       }
     }
-  }
-
-  /// Shows the cached list right away when nothing is loaded yet, then
-  /// replaces it with the server's unless that is under way or younger than
-  /// `maxAge`, the list's own by default.
-  private func fetchCached<T: Codable>(
-    _ library: Library,
-    maxAge: TimeInterval? = nil,
-    current: [T],
-    assign: @escaping ([T]) -> Void,
-    request: @escaping ListRequest<T>
-  ) {
-    let state = state(library)
-    if state.isLoading { return }
-    if let loadedAt = state.loadedAt,
-      Date().timeIntervalSince(loadedAt) < maxAge ?? library.maxAge
-    {
-      return
-    }
-    if current.isEmpty,
-      let cached = LibraryCacheManager.shared.load([T].self, forKey: library.cacheKey)
-    {
-      assign(cached)
-    }
-    requestCached(library, assign: assign, request: request)
-  }
-
-  @MainActor
-  private func refreshCached<T: Codable>(
-    _ library: Library,
-    assign: @escaping ([T]) -> Void,
-    request: @escaping ListRequest<T>
-  ) async {
-    await requestCached(library, assign: assign, request: request).value
-  }
-
-  func fetchStarredSongs() {
-    fetchStarredSongs(maxAge: nil)
-  }
-
-  /// Liked Songs at most every few minutes, for the iPhone's Home, which
-  /// shows them on every return; the Liked screens always reload.
-  func fetchStarredSongsIfStale() {
-    fetchStarredSongs(maxAge: Self.reloadAfter)
-  }
-
-  private func fetchStarredSongs(maxAge: TimeInterval?) {
-    fetchCached(
-      .starredSongs, maxAge: maxAge, current: starredSongs,
-      assign: { self.starredSongs = $0 }, request: Self.starredSongsRequest)
   }
 
   /// The server's Liked Songs, which also tell StarStore what is starred now
@@ -265,29 +240,20 @@ class AlbumViewModel: ObservableObject {
     }
   }
 
-  func fetchAlbums() {
-    fetchCached(
-      .albums, current: albums,
-      assign: { self.albums = $0 }, request: Self.albumsRequest)
-  }
-
   func fetchAlbumsByArtist(id: String) {
-    if id != artistAlbumsId {
-      artistAlbumsId = id
-      artistAlbums = []
-      artistAlbumsLoadedAt = nil
-    } else if let loadedAt = artistAlbumsLoadedAt,
-      Date().timeIntervalSince(loadedAt) < Self.reloadAfter
+    if let loadedAt = artistAlbums[id]?.loadedAt,
+      Date().timeIntervalSince(loadedAt) < ListState.reloadAfter
     {
       return
     }
+    let cacheGeneration = LibraryCacheManager.shared.generation
     Task { @MainActor in
       let result = await Result { try await LibraryAPI.getAlbumsByArtist(id: id) }
-      guard id == self.artistAlbumsId else { return }
+      // A logout meanwhile: the previous account's albums.
+      guard LibraryCacheManager.shared.generation == cacheGeneration else { return }
       switch result {
       case .success(let albums):
-        self.artistAlbums = albums
-        self.artistAlbumsLoadedAt = Date()
+        self.artistAlbums[id] = (albums, Date())
       case .failure(let error):
         debugLog("artist albums failed: \(error)")
       }
@@ -325,62 +291,43 @@ class AlbumViewModel: ObservableObject {
     return merged
   }
 
-  func getPlaylists() {
-    fetchCached(
-      .playlists, current: playlists,
-      assign: { self.playlists = $0 }, request: LibraryAPI.getPlaylists)
-  }
-
-  func getArtists() {
-    fetchCached(
-      .artists, current: artists,
-      assign: { self.artists = $0 }, request: Self.artistsRequest)
-  }
-
-  /// Siri and Shortcuts know only the cached artists. After a login nothing
-  /// is cached until the Artists list loads, so Home asks for it once.
-  @MainActor func cacheArtistsIfNeeded() async {
-    guard artists.isEmpty else { return }
-    let cached: [Artist] = await Self.cached(.artists)
-    if !cached.isEmpty {
-      // Kept, so the next return to Home does not read the cache again.
-      artists = cached
-    } else if ConnectivityMonitor.shared.canReachServer {
-      // Not offline: a failed load would be asked again on every return.
-      getArtists()
-    }
-  }
-
-  // MARK: - Async refresh variants
-
-  @MainActor func refreshAlbums() async {
-    await refreshCached(
-      .albums, assign: { self.albums = $0 },
-      request: Self.albumsRequest)
-  }
-
-  @MainActor func refreshArtists() async {
-    await refreshCached(
-      .artists, assign: { self.artists = $0 },
-      request: Self.artistsRequest)
-  }
-
-  @MainActor func refreshPlaylists() async {
-    await refreshCached(
-      .playlists, assign: { self.playlists = $0 },
-      request: LibraryAPI.getPlaylists)
-  }
-
-  @MainActor func refreshStarredSongs() async {
-    await refreshCached(
-      .starredSongs, assign: { self.starredSongs = $0 }, request: Self.starredSongsRequest)
-  }
-
   /// `list` as loaded, or while it is empty its cached copy, read off the
   /// main thread. Never asks the server.
   @MainActor func loadedOrCached<T: Codable>(_ list: [T], _ library: Library) async -> [T] {
     guard list.isEmpty else { return list }
     return await Self.cached(library)
+  }
+
+  /// What Home shows on every return: the recent albums, and the lists pins
+  /// are looked up in, loaded or cached. While the server answers, a list
+  /// with no copy at all is asked for, and the artists are cached for Siri.
+  /// Nil after a logout meanwhile.
+  @MainActor func loadHomeLists() async -> (
+    albums: [Album], artists: [Artist], playlists: [Playlist]
+  )? {
+    let cacheGeneration = LibraryCacheManager.shared.generation
+    await loadRecentAlbums()
+    let albums = await loadedOrCached(self.albums, .albums)
+    let artists = await loadedOrCached(self.artists, .artists)
+    let playlists = await loadedOrCached(self.playlists, .playlists)
+    guard LibraryCacheManager.shared.generation == cacheGeneration else { return nil }
+    // Kept, so the next return to Home does not read the cache again.
+    if self.artists.isEmpty, !artists.isEmpty { self.artists = artists }
+    // Not offline: a failed load would be asked again on every return.
+    if ConnectivityMonitor.shared.canReachServer {
+      if albums.isEmpty { fetch(.albums) }
+      if artists.isEmpty { fetch(.artists) }
+      if playlists.isEmpty { fetch(.playlists) }
+    }
+    return (albums, artists, playlists)
+  }
+
+  /// The album with this id from the downloads or the library, else one made
+  /// of what the caller knows of it, so its screen can load the songs.
+  @MainActor func album(id: String, name: String, artist: String) async -> Album {
+    let library = await loadedOrCached(albums, .albums)
+    return (downloadedAlbums + library).first { $0.id == id }
+      ?? Album(id: id, name: name, albumArtist: artist, artist: artist)
   }
 
   /// The cached copy of a library list, read off the main thread, for code
@@ -389,14 +336,15 @@ class AlbumViewModel: ObservableObject {
     await LibraryCacheManager.read { $0.load([T].self, forKey: library.cacheKey) ?? [] }
   }
 
-  /// The last four albums played, from the server's mirrored plays and the
+  /// The albums played last, as many as the platform shows, from the server's mirrored plays and the
   /// local ones not mirrored yet. Never asks the server.
   @MainActor func loadRecentAlbums() async {
     let cacheGeneration = LibraryCacheManager.shared.generation
     async let mirrored = ListeningHistoryStore.shared.recentSongIds(limit: 100)
     async let journal = PlaybackJournal.shared.snapshot()
     async let index = SmartPlaybackService.shared.libraryIndex(allowSync: false)
-    let plays = await mirrored + (await journal).lastHeardAt.map { (id: $0.key, at: $0.value) }
+    // A skip is no play: it rests the song in the mix but leaves Home alone.
+    let plays = await mirrored + (await journal).playedAt.map { (id: $0.key, at: $0.value) }
     let songs = await index.songs
     let library = await loadedOrCached(albums, .albums)
     // A logout meanwhile must not show the previous account's albums.
@@ -407,7 +355,7 @@ class AlbumViewModel: ObservableObject {
       plays.sorted { $0.at > $1.at }
         .compactMap { songs[$0.id].flatMap { byId[$0.albumId] } }
         .filter { seen.insert($0.id).inserted }
-        .prefix(4))
+        .prefix(AppPlatform.recentAlbumCount))
   }
 
   func fetchDownloadedAlbums() {
@@ -417,5 +365,25 @@ class AlbumViewModel: ObservableObject {
         entity: SongEntity.self, key: \SongEntity.albumId, value: album.id, limit: 1
       ).isEmpty
     }
+  }
+}
+
+// MARK: - Liked
+
+extension AlbumViewModel {
+  /// The liked songs as last listed, less those unliked since, which leave
+  /// at once. Views showing them observe StarStore for those changes.
+  @MainActor func likedSongs(_ player: PlayerViewModel) -> [Song] {
+    starredSongs.filter { player.isStarred($0) }
+  }
+
+  /// Liked albums and artists out of the library lists, StarStore's edits
+  /// over their listed stars.
+  @MainActor var likedAlbums: [Album] {
+    albums.filter { StarStore.shared.isStarred($0.id, listed: $0.starred) }
+  }
+
+  @MainActor var likedArtists: [Artist] {
+    artists.filter { StarStore.shared.isStarred($0.id, listed: $0.starred) }
   }
 }

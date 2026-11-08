@@ -1,6 +1,6 @@
 //
 //  CoreDataManager.swift
-//  flo
+//  Ownwave
 //
 
 @preconcurrency import CoreData
@@ -167,10 +167,6 @@ class CoreDataManager {
       debugLog("save failed: \(error.localizedDescription)")
       return false
     }
-  }
-
-  func deleteRecords<T: NSManagedObject>(entity: T.Type) {
-    batchDelete(entityName: String(describing: T.self))
   }
 
   func deleteRecordByKey<T: NSManagedObject, V>(

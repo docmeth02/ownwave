@@ -6,17 +6,9 @@
 import CarPlay
 import Combine
 
-/// The SF Symbols of the phone's glyph tiles, and the album placeholder.
-enum Glyph {
-  static let album = "square.stack"
-  static let artist = "music.mic"
-  static let playlist = "music.note.list"
-  static let radio = "dot.radiowaves.up.forward"
-}
-
 // The four tabs and the lists pushed from them.
 extension CarPlayController {
-  /// Whether the server answers, once per change.
+  /// `ConnectivityMonitor.canReachServer`, once per change.
   var reachability: AnyPublisher<Bool, Never> {
     let monitor = ConnectivityMonitor.shared
     return monitor.$isOnline.combineLatest(monitor.$isServerReachable)
@@ -48,31 +40,28 @@ extension CarPlayController {
       reachability.map { _ in }.eraseToAnyPublisher())
     return TabScreen(
       template: template,
-      sections: { [unowned self] in homeSections(playSomething: playSomething) },
+      sections: { [weak self] in self?.homeSections(playSomething: playSomething) ?? [] },
       changes: changes.eraseToAnyPublisher(),
-      selected: { [unowned self] in
-        albums.fetchStarredSongsIfStale()
+      selected: { [weak self] in
+        guard let self else { return }
+        albums.fetch(.starredSongs, maxAge: ListState.reloadAfter)
         let albums = albums
         Task { await albums.loadRecentAlbums() }
       })
   }
 
-  /// What Home shows without asking the server: the library lists from the
-  /// cache, so pins resolve, the recent albums and the liked songs, and the
-  /// stations once one is pinned.
+  /// What Home shows: the library lists (cached, asked for while empty and
+  /// the server answers), so pins resolve, the recent albums and the liked
+  /// songs, and the stations once one is pinned.
   private func loadHome() async {
-    albums.fetchStarredSongsIfStale()
-    await albums.loadRecentAlbums()
-    let generation = LibraryCacheManager.shared.generation
-    let cachedAlbums = await albums.loadedOrCached(albums.albums, .albums)
-    let cachedArtists = await albums.loadedOrCached(albums.artists, .artists)
-    let cachedPlaylists = await albums.loadedOrCached(albums.playlists, .playlists)
-    // A logout meanwhile, or a list loaded since: the cached copies are stale.
-    guard LibraryCacheManager.shared.generation == generation else { return }
-    if albums.albums.isEmpty { albums.albums = cachedAlbums }
-    if albums.artists.isEmpty { albums.artists = cachedArtists }
-    if albums.playlists.isEmpty { albums.playlists = cachedPlaylists }
-    if !PinStore.shared.pinned(.radio).isEmpty, radios.radios.isEmpty { radios.fetchAllRadios() }
+    albums.fetch(.starredSongs, maxAge: ListState.reloadAfter)
+    guard let lists = await albums.loadHomeLists() else { return }
+    // The car's rows read the view model, so the cached copies go there
+    // unless a list loaded since.
+    if albums.albums.isEmpty { albums.albums = lists.albums }
+    if albums.artists.isEmpty { albums.artists = lists.artists }
+    if albums.playlists.isEmpty { albums.playlists = lists.playlists }
+    if !PinStore.shared.pinned(.radio).isEmpty { radios.fetchAllRadios() }
   }
 
   /// Play Something, the pins, the recent albums and the liked songs.
@@ -175,14 +164,10 @@ extension CarPlayController {
 
   /// Opens the Liked tab. Offline it counts the liked songs on the phone.
   private func likedSongsRow(offline: Bool) -> CPListItem {
-    let songs = app.likedSongs
-    let detail: String
-    if offline {
-      let local = DownloadStore.localMediaFileIds()
-      detail = "\(songs.filter { local.contains($0.playbackID) }.count) downloaded"
-    } else {
-      detail = counted(songs.count, "song")
-    }
+    let detail =
+      offline
+      ? "\(playableLikedSongs(offline: true).count) downloaded"
+      : counted(app.likedSongs.count, "song")
     let item = CPListItem(
       text: "Liked Songs", detailText: detail,
       image: images.tile("heart.fill", .liked, size: CarPlayImages.rowSize))
@@ -205,7 +190,8 @@ extension CarPlayController {
       albums.$playlists.map { _ in }, radios.$radios.map { _ in })
     return TabScreen(
       template: template,
-      sections: { [unowned self] in
+      sections: { [weak self] in
+        guard let self else { return [] }
         func count(_ list: [some Any], _ library: AlbumViewModel.Library) -> Int? {
           list.isEmpty && albums.state(library).loadedAt == nil ? nil : list.count
         }
@@ -214,16 +200,17 @@ extension CarPlayController {
           CPListSection(items: [
             libraryRow(
               "Albums", images.tile(Glyph.album, size: size), noun: "album",
-              count: count(albums.albums, .albums), load: albums.refreshAlbums,
-              fetch: albums.fetchAlbums, list: { $0.albumsList() }),
+              count: count(albums.albums, .albums), load: { await albums.refresh(.albums) },
+              fetch: { albums.fetch(.albums) }, list: { $0.albumsList() }),
             libraryRow(
               "Artists", images.tile(Glyph.artist, round: true, size: size), noun: "artist",
-              count: count(albums.artists, .artists), load: albums.refreshArtists,
-              fetch: albums.getArtists, list: { $0.artistsList() }),
+              count: count(albums.artists, .artists), load: { await albums.refresh(.artists) },
+              fetch: { albums.fetch(.artists) }, list: { $0.artistsList() }),
             libraryRow(
               "Playlists", images.tile(Glyph.playlist, size: size), noun: "playlist",
-              count: count(albums.playlists, .playlists), load: albums.refreshPlaylists,
-              fetch: albums.getPlaylists, list: { $0.playlistsList() }),
+              count: count(albums.playlists, .playlists),
+              load: { await albums.refresh(.playlists) },
+              fetch: { albums.fetch(.playlists) }, list: { $0.playlistsList() }),
             libraryRow(
               "Radios", images.tile(Glyph.radio, round: true, size: size), noun: "station",
               count: radios.radios.isEmpty && radios.state.loadedAt == nil
@@ -380,9 +367,9 @@ extension CarPlayController {
       reachability.map { _ in }.eraseToAnyPublisher())
     return TabScreen(
       template: template,
-      sections: { [unowned self] in likedSections(songs) },
+      sections: { [weak self] in self?.likedSections(songs) ?? [] },
       changes: changes.eraseToAnyPublisher(),
-      selected: { [unowned self] in albums.fetchStarredSongs() })
+      selected: { [weak self] in self?.albums.fetch(.starredSongs) })
   }
 
   /// Shuffle, the liked songs, then the liked albums and artists, as many as
@@ -393,10 +380,7 @@ extension CarPlayController {
     var room = CPListTemplate.maximumItemCount
     var sections: [CPListSection] = []
     if !songs.isEmpty {
-      // Offline only the songs on the phone play.
-      let local =
-        ConnectivityMonitor.shared.canReachServer ? nil : DownloadStore.localMediaFileIds()
-      let playable = local.map { local in songs.filter { local.contains($0.playbackID) } } ?? songs
+      let playable = playableLikedSongs(offline: !ConnectivityMonitor.shared.canReachServer)
       let shuffle = CPListItem(
         text: "Shuffle Liked Songs", detailText: counted(playable.count, "song"),
         image: images.tile("shuffle", size: size))
@@ -427,6 +411,14 @@ extension CarPlayController {
           items: likedArtists.map(artistRow), header: "Artists", sectionIndexTitle: nil))
     }
     return sections
+  }
+
+  /// The liked songs that play: offline only the ones on the phone.
+  private func playableLikedSongs(offline: Bool) -> [Song] {
+    let songs = app.likedSongs
+    guard offline else { return songs }
+    let local = DownloadStore.localMediaFileIds()
+    return songs.filter { local.contains($0.playbackID) }
   }
 
   // MARK: - Downloads
@@ -475,7 +467,7 @@ extension CarPlayController {
       reload.eraseToAnyPublisher())
     return TabScreen(
       template: template,
-      sections: { [unowned self] in downloadsSections(downloading: &downloading) },
+      sections: { [weak self] in self?.downloadsSections(downloading: &downloading) ?? [] },
       changes: changes.eraseToAnyPublisher(),
       selected: { reload.send() })
   }
@@ -491,7 +483,7 @@ extension CarPlayController {
       let item = CPListItem(
         text: "Cached", detailText: counted(cached.count, "song"),
         image: images.tile(Glyph.playlist, size: size),
-        accessoryImage: images.status("checkmark.circle.fill", color: .floDownloaded),
+        accessoryImage: images.status("checkmark.circle.fill", color: .downloaded),
         accessoryType: .none)
       item.handler = { [weak self] _, completion in
         self?.openCached()
@@ -500,24 +492,26 @@ extension CarPlayController {
       rows.append(item)
     }
     let downloaded = albums.downloadedAlbums.prefix(CPListTemplate.maximumItemCount - rows.count)
+    let songCounts = DownloadStore.downloadedSongCounts()
     downloading = [:]
     let albumRows = downloaded.map { album in
-      let isDownloading = session.isDownloading(collectionId: album.id)
+      let state = session.status(collectionId: album.id)
       let detail: String
       let status: UIImage?
-      if isDownloading {
+      switch state {
+      case .downloading:
         (detail, status) = (Self.downloadingText(album.id), nil)
-      } else if session.hasFailed(collectionId: album.id) {
+      case .failed:
         detail = "Download failed · retry on iPhone"
-        status = images.status("exclamationmark.circle.fill", color: .floDestructive)
-      } else {
-        detail = counted(DownloadStore.downloadedMediaFileIds(collectionId: album.id).count, "song")
-        status = images.status("checkmark.circle.fill", color: .floDownloaded)
+        status = images.status("exclamationmark.circle.fill", color: .destructive)
+      case .idle:
+        detail = counted(songCounts[album.id, default: 0], "song")
+        status = images.status("checkmark.circle.fill", color: .downloaded)
       }
       let item = albumRow(album, detail: detail)
       item.accessoryType = .none
       item.setAccessoryImage(status)
-      if isDownloading { downloading[album.id] = item }
+      if case .downloading = state { downloading[album.id] = item }
       return item
     }
     images.loadCovers(zip(downloaded, albumRows).map { .row($1, albumId: $0.id) }, size: size)
@@ -526,7 +520,9 @@ extension CarPlayController {
   }
 
   private static func downloadingText(_ collectionId: String) -> String {
-    "Downloading · \(Int(DownloadSession.shared.progress(collectionId: collectionId) * 100))%"
+    guard case .downloading(let percent) = DownloadSession.shared.status(collectionId: collectionId)
+    else { return "Downloading" }
+    return "Downloading · \(percent)%"
   }
 
   // MARK: - Pushed screens
@@ -540,13 +536,10 @@ extension CarPlayController {
   func openAlbum(id: String) {
     Task { [weak self] in
       guard let self else { return }
-      let library = await albums.loadedOrCached(albums.albums, .albums)
       let entry = player.queue.first { $0.albumId == id }
       openAlbum(
-        (albums.downloadedAlbums + library).first { $0.id == id }
-          ?? Album(
-            id: id, name: entry?.albumName ?? "", albumArtist: entry?.artistName ?? "",
-            artist: entry?.artistName ?? ""))
+        await albums.album(
+          id: id, name: entry?.albumName ?? "", artist: entry?.artistName ?? ""))
     }
   }
 
@@ -565,7 +558,7 @@ extension CarPlayController {
       let player = self?.player
       Task {
         // Holds the completion until the radio plays or has nothing to play.
-        if await player?.playArtistRadio(id: artist.id, name: artist.name) == true {
+        if await player?.playArtistRadio(id: artist.id, name: artist.name) == .played {
           self?.showNowPlaying()
         }
         completion()

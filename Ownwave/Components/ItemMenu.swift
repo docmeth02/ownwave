@@ -14,6 +14,9 @@ struct ItemMenuItems: View {
   @EnvironmentObject private var pins: PinStore
   @ObservedObject private var stars = StarStore.shared
   @ObservedObject private var watch = WatchLink.shared
+  @ObservedObject private var ratings = RatingStore.shared
+  @Environment(\.openRoute) private var openRoute
+  @Environment(\.shownItemId) private var shownItemId
 
   private var actions: MenuActions { MenuActions(player: app.player, pins: pins, stars: stars) }
 
@@ -29,9 +32,39 @@ struct ItemMenuItems: View {
       let liked = actions.isLiked(target)
       button(liked ? "Unlike" : "Like", liked ? "heart.slash" : "heart", .like)
     }
+    Section {
+      if case .song(let song, _, _) = target, target.offersAlbum(except: shownItemId) {
+        Button("Go to Album", systemImage: Glyph.album) {
+          Task {
+            let album = await app.albums.album(
+              id: song.albumId, name: song.albumName, artist: song.artist)
+            openRoute(.album(album))
+          }
+        }
+      }
+      if target.offersArtist(except: shownItemId) {
+        Button("Go to Artist", systemImage: Glyph.artist) {
+          Task {
+            guard let artist = await target.artistToOpen() else {
+              return app.show(MenuActions.artistNotFound)
+            }
+            openRoute(.artist(artist))
+          }
+        }
+      }
+      if target.canRate {
+        button(
+          actions.ratingTitle(.boost, on: target), actions.ratingSymbol(.boost, on: target), .boost)
+        button(
+          actions.ratingTitle(.avoid, on: target), actions.ratingSymbol(.avoid, on: target), .avoid)
+      }
+    }
+    if case .playlist(let playlist) = target {
+      Button("Download", systemImage: "arrow.down.circle") { app.download(playlist) }
+    }
     if case .album(let album) = target {
       Button("Download", systemImage: "arrow.down.circle") { app.download(album) }
-      if watch.isAppInstalled {
+      if watch.isAppInstalled, !album.isPlaylist {
         Button("Send to Watch", systemImage: "applewatch") { watch.send(album) }
       }
     }

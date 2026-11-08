@@ -1,6 +1,6 @@
 //
 //  DownloadSession.swift
-//  flo
+//  Ownwave
 //
 
 import Combine
@@ -78,11 +78,11 @@ final class DownloadSession: NSObject, ObservableObject {
   private lazy var session = URLSession.background(
     identifier: "\(Bundle.main.bundleIdentifier ?? "flo").downloads", delegate: self)
 
-  private static let jobFile = JobFile<DownloadJob>(
-    fileURL: URL.applicationSupportDirectory.appendingPathComponent("download-jobs.json"),
+  private static let jobFile = JSONFile<[DownloadJob]>.jobs(
+    at: URL.applicationSupportDirectory.appendingPathComponent("download-jobs.json"),
     label: "download jobs")
 
-  private let store: JobFile<DownloadJob>
+  private let store: JSONFile<[DownloadJob]>
   private var tasks: [String: URLSessionTask] = [:]
   private var retries: [String: DispatchWorkItem] = [:]
   /// Job ids queued together per collection, for its progress.
@@ -94,8 +94,13 @@ final class DownloadSession: NSObject, ObservableObject {
   /// Tasks whose delegate calls have run, so a reconcile knows which
   /// finished tasks still have their delivery queued.
   private var delivered = Set<Int>()
+  /// A cellular setting changed while nothing could be submitted.
+  private var restartsOnActivation: Bool {
+    get { UserDefaultsManager.downloadsRestartOnActivation }
+    set { UserDefaultsManager.downloadsRestartOnActivation = newValue }
+  }
 
-  private init(store: JobFile<DownloadJob> = jobFile) {
+  private init(store: JSONFile<[DownloadJob]> = jobFile) {
     self.store = store
     let jobs = store.load()
     self.jobs = jobs
@@ -131,6 +136,22 @@ final class DownloadSession: NSObject, ObservableObject {
       pending: Set(jobs.filter { $0.collectionId == collectionId }.map(\.id)))
   }
 
+  /// A collection's download as the screens show it.
+  enum Status: Equatable {
+    case idle
+    case downloading(percent: Int)
+    /// Some songs failed after their retries and none still downloads.
+    case failed
+  }
+
+  /// Downloading while any song still goes, else failed while one failed.
+  func status(collectionId: String) -> Status {
+    if isDownloading(collectionId: collectionId) {
+      return .downloading(percent: Int(progress(collectionId: collectionId) * 100))
+    }
+    return hasFailed(collectionId: collectionId) ? .failed : .idle
+  }
+
   /// Downloads an album, or the missing songs of a downloaded playlist opened
   /// as one. The record comes first: without it the songs never show up in
   /// Downloads, and the cover may fail. A playlist removed since it was
@@ -139,7 +160,7 @@ final class DownloadSession: NSObject, ObservableObject {
     let id = album.id
     if !album.isPlaylist || !DownloadStore.hasRecord(collectionId: id) {
       DownloadStore.saveAlbum(album)
-      let artId = album.isPlaylist ? (id.hasPrefix("pl-") ? id : "pl-\(id)") : "al-\(id)"
+      let artId = album.isPlaylist ? Playlist.mosaicId(for: id) : Album.coverArtId(for: id)
       Self.downloadCover(artId: artId, as: id)
     }
     queueSongs(of: album)
@@ -149,9 +170,9 @@ final class DownloadSession: NSObject, ObservableObject {
   /// covers of its tracks' albums.
   func enqueue(_ playlist: Playlist) {
     let id = playlist.id
-    DownloadStore.savePlaylist(playlist)
-    Self.downloadCover(
-      artId: playlist.coverArtId ?? (id.hasPrefix("pl-") ? id : "pl-\(id)"), as: id)
+    let album = Album(from: playlist)
+    DownloadStore.saveAlbum(album)
+    Self.downloadCover(artId: playlist.artId, as: id)
 
     // Once per album and one at a time, so they neither time out queued
     // behind each other nor crowd the songs; a stored one stays.
@@ -161,10 +182,10 @@ final class DownloadSession: NSObject, ObservableObject {
     Task {
       for albumId in albumIds {
         _ = try? await LibraryAPI.downloadCover(
-          artId: "al-\(albumId)", as: albumId, overwrite: false)
+          artId: Album.coverArtId(for: albumId), as: albumId, overwrite: false)
       }
     }
-    queueSongs(of: Album(from: playlist))
+    queueSongs(of: album)
   }
 
   private static func downloadCover(artId: String, as id: String) {
@@ -179,23 +200,34 @@ final class DownloadSession: NSObject, ObservableObject {
 
   /// Queues the songs of `collection` that are not on the device yet. A song
   /// queued already keeps its job; failed ones start over at the current
-  /// bitrate.
+  /// bitrate, and a failed one `collection` does not list (offline a screen
+  /// lists only the songs on the device) at the bitrate it had, unless the
+  /// song arrived meanwhile, from the iPhone for one.
   private func queueSongs(of collection: Album) {
+    let downloaded = DownloadStore.downloadedMediaFileIds(collectionId: collection.id)
     let wanted = DownloadJob.jobs(
       for: collection, isPlaylist: collection.isPlaylist,
-      kbps: Int(UserDefaultsManager.downloadBitRate) ?? 0,
-      downloaded: DownloadStore.downloadedMediaFileIds(collectionId: collection.id))
+      kbps: Int(UserDefaultsManager.downloadBitRate) ?? 0, downloaded: downloaded)
     let continuing = isDownloading(collectionId: collection.id)
+    let wantedIds = Set(wanted.map(\.id))
 
-    jobs.removeAll { $0.collectionId == collection.id && $0.failed }
+    jobs.removeAll {
+      $0.collectionId == collection.id && $0.failed
+        && (wantedIds.contains($0.id) || downloaded.contains($0.mediaFileId))
+    }
     jobs += wanted.filter { job in !jobs.contains { $0.id == job.id } }
-    // A tap does not wait out a retry.
+    // A tap does not wait out a retry, and a failed song left unlisted goes
+    // again.
     for index in jobs.indices where jobs[index].collectionId == collection.id {
       retries.removeValue(forKey: jobs[index].id)?.cancel()
       jobs[index].retryAt = nil
+      if jobs[index].failed {
+        jobs[index].failed = false
+        jobs[index].attempts = 0
+      }
     }
-    batches[collection.id] =
-      (continuing ? batches[collection.id] ?? [] : []).union(wanted.map(\.id))
+    let queued = jobs.filter { $0.collectionId == collection.id }.map(\.id)
+    batches[collection.id] = (continuing ? batches[collection.id] ?? [] : []).union(queued)
     store.save(jobs)
 
     for job in jobs where job.collectionId == collection.id { submit(job) }
@@ -215,8 +247,14 @@ final class DownloadSession: NSObject, ObservableObject {
   }
 
   /// A task keeps the network rule it was created with, so every unfinished
-  /// one starts over under the new setting; a transcode starts from zero.
+  /// one starts over under the new setting; a transcode starts from zero. In
+  /// the background the cancelled tasks could not be submitted again, so they
+  /// keep running under the old rule until the app is in front.
   func cellularAccessChanged() {
+    guard canSubmit else {
+      restartsOnActivation = true
+      return
+    }
     session.getAllTasks { running in
       DispatchQueue.main.async {
         running.forEach { $0.cancel() }
@@ -272,7 +310,14 @@ final class DownloadSession: NSObject, ObservableObject {
   /// task without a job is cancelled.
   private func reconcile() {
     session.getAllTasks { running in
-      DispatchQueue.main.async { self.reconcile(running) }
+      DispatchQueue.main.async {
+        self.reconcile(running)
+        // After the snapshot, so files delivered meanwhile are saved first.
+        if self.restartsOnActivation, self.canSubmit {
+          self.restartsOnActivation = false
+          self.cellularAccessChanged()
+        }
+      }
     }
   }
 

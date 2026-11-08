@@ -48,6 +48,51 @@ final class EngineRulesTests: XCTestCase {
     XCTAssertNil(AuthService.accountKey(serverURL: "", userId: "u1"))
   }
 
+  func testServerAccountSplitsAuthorityAndPath() {
+    let url = "https://anna:secret@Music.lan:4533/navidrome?x=1"
+    XCTAssertEqual(ServerAccount.authority(of: url), "Music.lan:4533")
+    XCTAssertEqual(ServerAccount.path(of: url), "/navidrome")
+    XCTAssertEqual(ServerAccount.authority(of: "https://music.lan"), "music.lan")
+    XCTAssertEqual(ServerAccount.path(of: "https://music.lan/"), "")
+    // An address that does not parse stays whole, without a path.
+    XCTAssertEqual(ServerAccount.authority(of: "music lan"), "music lan")
+    XCTAssertEqual(ServerAccount.path(of: "music lan"), "")
+  }
+
+  func testStorageBarWidths() {
+    // Shares of the parts shown, here downloads and free without the cache.
+    XCTAssertEqual(
+      StorageUsage.barWidths([300, 700], in: 102, gap: 2, minimum: 5), [30, 70])
+    // A small part keeps the minimum; the widest gives up that room.
+    let widths = StorageUsage.barWidths([1, 999], in: 102, gap: 2, minimum: 5)
+    XCTAssertEqual(widths[0], 5)
+    XCTAssertEqual(widths.reduce(0, +), 100, accuracy: 1e-9)
+    // Nothing known yet, or no room: no widths below zero.
+    XCTAssertEqual(StorageUsage.barWidths([0, 0], in: 100, gap: 2, minimum: 5), [0, 0])
+    XCTAssertEqual(StorageUsage.barWidths([1, 2], in: 0, gap: 2, minimum: 5), [0, 0])
+    XCTAssertEqual(StorageUsage.barWidths([], in: 100, gap: 2, minimum: 5), [])
+    XCTAssertTrue(
+      StorageUsage.barWidths([1, 1, 1], in: 8, gap: 2, minimum: 5).allSatisfy { $0 >= 0 })
+  }
+
+  /// The platform's free space: the watch's file system figure, the phone's
+  /// important-usage capacity; known and never negative on both.
+  func testFreeBytes() {
+    XCTAssertGreaterThan(AppPlatform.freeBytes(), 0)
+  }
+
+  /// Only a rejected login reads as a wrong password.
+  func testLoginErrors() {
+    let rejected = AuthError.invalidCredentials(message: "Invalid Username or Password")
+    XCTAssertTrue(rejected.isCredentialError)
+    XCTAssertEqual(rejected.loginMessage, "Wrong username or password.")
+    let offline = AuthError.server(message: "The Internet connection appears to be offline.")
+    XCTAssertFalse(offline.isCredentialError)
+    XCTAssertEqual(offline.loginMessage, "The Internet connection appears to be offline.")
+    XCTAssertFalse(AuthError.sessionExpired.isCredentialError)
+    XCTAssertFalse(AuthError.unknown.isCredentialError)
+  }
+
   func testServerURLLosesWhitespaceAndTrailingSlashes() {
     XCTAssertEqual(
       UserDefaultsManager.baseURL(" https://music.lan/nd// \n"), "https://music.lan/nd")

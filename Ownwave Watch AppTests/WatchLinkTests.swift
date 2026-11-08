@@ -13,6 +13,12 @@ final class WatchLinkTests: XCTestCase {
 
     let reply = Link.Reply.otherAccount(user: "v", host: "music.lan")
     XCTAssertEqual(Link.decode(Link.Reply.self, from: Link.encode(reply)), reply)
+    XCTAssertEqual(
+      Link.otherAccountMessage(user: "v", host: "music.lan"),
+      "The watch is signed in as v on music.lan. Log out there first.")
+    XCTAssertEqual(
+      Link.otherAccountMessage(user: "", host: "music.lan"),
+      "The watch is signed in to another account. Log out there first.")
 
     var state = Link.WatchState()
     state.account = .init(user: "u", host: "music.lan", key: "music.lan|id")
@@ -49,5 +55,22 @@ final class WatchLinkTests: XCTestCase {
       sending: ["a1": 9])
     XCTAssertEqual(Link.decode(Link.PhoneState.self, from: Link.encode(phone)), phone)
     XCTAssertNil(Link.decode(Link.FileInfo.self, from: Link.encode(phone)))
+  }
+
+  /// A phone of an older build leaves out the newer fields.
+  func testOlderPhoneStateDecodes() throws {
+    let older = #"""
+      {"share":true,"streamingBitRate":"192","downloadBitRate":"0","keepPlaying":true,
+      "sending":{"a1":3}}
+      """#
+    let phone = try XCTUnwrap(
+      Link.decode(Link.PhoneState.self, from: ["payload": Data(older.utf8)]))
+    XCTAssertNil(phone.showMixReasons)
+    XCTAssertNil(phone.mixVariety)
+    XCTAssertEqual(phone.sending, ["a1": 3])
+
+    var newer = phone
+    newer.showMixReasons = false
+    XCTAssertEqual(Link.decode(Link.PhoneState.self, from: Link.encode(newer)), newer)
   }
 }

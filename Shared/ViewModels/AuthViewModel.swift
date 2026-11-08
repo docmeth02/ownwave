@@ -1,6 +1,6 @@
 //
 //  AuthViewModel.swift
-//  flo
+//  Ownwave
 //
 
 import Foundation
@@ -10,11 +10,16 @@ class AuthViewModel: ObservableObject {
   @Published var username: String = ""
   @Published var password: String = ""
 
-  @Published var showAlert: Bool = false
-  @Published var alertMessage: String = ""
+  /// Why the last sign-in failed; nil while one runs and after success.
+  @Published var loginError: AuthError?
 
   @Published var isSubmitting: Bool = false
   @Published var isLoggedIn: Bool = false
+
+  /// Every field is filled and no sign-in runs.
+  var canSubmit: Bool {
+    !serverUrl.isEmpty && !username.isEmpty && !password.isEmpty && !isSubmitting
+  }
 
   // Bumped by every interactive login and logout; a background re-login only
   // persists its result while the generation is unchanged.
@@ -82,9 +87,9 @@ class AuthViewModel: ObservableObject {
 
   /// Keychain items outlive an uninstall while the stored server URL does
   /// not, so the Keychain keeps a copy of it. Credentials without any server
-  /// (stored before that copy existed) are unusable and would leave the app
-  /// "logged in" with every request going nowhere: they are removed and the
-  /// result is false. An unreadable Keychain URL leaves everything as it is.
+  /// are unusable and would leave the app "logged in" with every request
+  /// going nowhere: they are removed and the result is false. An unreadable
+  /// Keychain URL leaves everything as it is.
   private static func restoreServerURL() -> Bool {
     let keychainURL: String
     do {
@@ -152,7 +157,9 @@ class AuthViewModel: ObservableObject {
         self.needsReauthentication = false
         self.persistAuthData(data, serverUrl: serverUrl)
       case .failure(.invalidCredentials):
-        self.logout()
+        // The password changed on the server; the same account usually signs
+        // in again and still has to deliver what it queued.
+        self.logout(keepingPendingWork: true)
       case .failure:
         self.needsReauthentication = true
         AuthService.shared.abandonRenewal()
@@ -204,11 +211,10 @@ class AuthViewModel: ObservableObject {
   func login() {
     sessionGeneration += 1
     isSubmitting = true
+    loginError = nil
 
-    // Watch text input often adds a trailing space, and a trailing slash
-    // would double up with every endpoint path.
-    serverUrl = serverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-    while serverUrl.hasSuffix("/") { serverUrl.removeLast() }
+    // Watch text input often adds a trailing space.
+    serverUrl = UserDefaultsManager.baseURL(serverUrl)
 
     // The fields as shown at the tap.
     let (serverUrl, username, password) = (serverUrl, username, password)
@@ -217,6 +223,8 @@ class AuthViewModel: ObservableObject {
       do throws(AuthError) {
         let data = try await AuthService.shared.login(
           serverUrl: serverUrl, username: username, password: password)
+        Self.settlePendingWork(
+          signingInAs: AuthService.accountKey(serverURL: serverUrl, userId: data.id))
         self.persistAuthData(data, serverUrl: serverUrl)
         self.needsReauthentication = false
 
@@ -234,27 +242,28 @@ class AuthViewModel: ObservableObject {
         self.serverUrl = ""
       } catch {
         self.isSubmitting = false
-
-        switch error {
-        case .server(let message), .invalidCredentials(let message):
-          self.alertMessage = message
-
-        case .sessionExpired:
-          // A bare 401/403 without Navidrome's error body, e.g. from a
-          // reverse proxy in front of the server.
-          self.alertMessage = "The server refused the request. Please try again."
-
-        case .unknown:
-          self.alertMessage = "Unknown error occurred"
-        }
-
-        self.showAlert = true
+        self.loginError = error
       }
     }
   }
 
-  func logout() {
+  /// Plays and edits kept by `logout(keepingPendingWork:)` go to the server
+  /// only when the same account signs in again.
+  @MainActor private static func settlePendingWork(signingInAs account: String?) {
+    guard let waiting = UserDefaultsManager.pendingWorkAccount else { return }
+    UserDefaultsManager.pendingWorkAccount = nil
+    guard waiting != account else { return }
+    ScrobbleQueueManager.shared.clearAll()
+    RatingStore.shared.forgetPendingEdits()
+    StarStore.shared.forgetPendingEdits()
+  }
+
+  /// `keepingPendingWork` keeps the account's queued plays and unsent edits
+  /// for its next sign-in; the account's other data goes either way.
+  func logout(keepingPendingWork: Bool = false) {
     sessionGeneration += 1
+    UserDefaultsManager.pendingWorkAccount =
+      keepingPendingWork ? AuthService.shared.accountKey : nil
 
     // A keychain error must not skip the rest: a half logout leaves this
     // account's data and requests behind for the next.
@@ -293,7 +302,9 @@ class AuthViewModel: ObservableObject {
     // would be submitted with the next account's credentials.
     LibraryCacheManager.shared.clearCache()
     StreamCacheManager.shared.clearCache()
-    MainActor.assumeIsolated { ScrobbleQueueManager.shared.clearAll() }
+    if UserDefaultsManager.pendingWorkAccount == nil {
+      MainActor.assumeIsolated { ScrobbleQueueManager.shared.clearAll() }
+    }
     URLCache.shared.removeAllCachedResponses()
     CoverArtCacheManager.shared.clearCache()
     RequestLog.shared.clear()

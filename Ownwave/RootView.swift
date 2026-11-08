@@ -12,16 +12,30 @@ enum Route: Hashable {
   case playlist(Playlist)
   case settings
   case watch
+  /// Home's Recently Played, all of it.
+  case recent
+  /// The server card of Settings: the account and Sign Out, with the
+  /// version and user Settings already read.
+  case server(version: String?, username: String)
+  /// Everything on the watch.
+  case watchAlbums
 }
 
 extension EnvironmentValues {
   /// Switches to the Library tab on one of its chips (Home's See all).
   @Entry var openLibrary = EnvironmentAction<LibraryChip> { _ in }
+  /// Pushes a screen onto the tab in front, closing Now Playing first.
+  @Entry var openRoute = EnvironmentAction<Route> { _ in }
+  /// The album or artist whose screen a menu is on, so it does not offer to
+  /// open that screen again.
+  @Entry var shownItemId: String?
 }
 
 /// The app's look: follows the system, or stays dark or light (Settings).
 enum Appearance: String, CaseIterable {
   case system, dark, light
+
+  static let storageKey = "appearance"
 
   var colorScheme: ColorScheme? {
     switch self {
@@ -35,7 +49,7 @@ enum Appearance: String, CaseIterable {
 struct RootView: View {
   @ObservedObject private var app = AppModel.shared
   @ObservedObject private var auth = AppModel.shared.auth
-  @AppStorage("appearance") private var appearance = Appearance.system
+  @AppStorage(Appearance.storageKey) private var appearance = Appearance.system
   @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
@@ -51,16 +65,11 @@ struct RootView: View {
       RequestLog.shared.note("app \(phase)")
       if phase != .active { AuthService.shared.persistRenewedToken() }
     }
-    .onAppear { app.takePlayRequest() }
-    .onReceive(NotificationCenter.default.publisher(for: .playRequested)) { _ in
-      app.takePlayRequest()
-    }
     .environmentObject(app)
     .environmentObject(app.auth)
     .environmentObject(app.player)
     .environmentObject(app.albums)
     .environmentObject(DownloadSession.shared)
-    .environmentObject(FloooViewModel.shared)
     .environmentObject(PinStore.shared)
   }
 }
@@ -88,7 +97,7 @@ struct AppTabs: View {
   @State var tab = TabID.home
   @State var paths: [TabID: NavigationPath] = [:]
   @SceneStorage("libraryChip") private var libraryChip = LibraryChip.albums
-  @AppStorage("tourSeen") private var tourSeen = false
+  @AppStorage(TourStep.seenKey) private var tourSeen = false
 
   var body: some View {
     TabView(selection: $tab) {
@@ -111,7 +120,8 @@ struct AppTabs: View {
         libraryChip = chip
         paths[.library] = nil
         tab = .library
-      })
+      }
+    )
     .tabBarMinimizeBehavior(.onScrollDown)
     .tabViewBottomAccessory { MiniPlayer() }
     .toastOverlay(app.toast, bottom: 140)
@@ -119,12 +129,22 @@ struct AppTabs: View {
     .fullScreenCover(isPresented: $app.isNowPlayingPresented) {
       NowPlayingView()
     }
+    // Outside the cover, so Now Playing's menu gets it too.
+    .environment(\.openRoute, EnvironmentAction(push))
     .onOpenURL(perform: open)
     .onChange(of: app.tour) { follow($1) }
     .task { await startTourOnce() }
     #if DEBUG
       .task { await runDebugScreen() }
+      .task { await runDebugIntent() }
+      .task { await runDebugMenuAction() }
     #endif
+  }
+
+  /// Pushes `route` onto the tab in front, over a closed Now Playing.
+  func push(_ route: Route) {
+    app.isNowPlayingPresented = false
+    paths[tab, default: NavigationPath()].append(route)
   }
 
   /// The widgets' links: `ownwave://nowplaying`, `ownwave://album/<id>`, and
@@ -219,6 +239,10 @@ struct AppTabs: View {
             case .playlist(let playlist): PlaylistView(playlist: playlist)
             case .settings: SettingsView()
             case .watch: WatchView()
+            case .recent: RecentlyPlayedView()
+            case .server(let version, let username):
+              ServerView(username: username, version: version)
+            case .watchAlbums: WatchAlbumsView()
             }
           }
           .containerBackground(palette.background, for: .navigation)

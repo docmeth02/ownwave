@@ -130,13 +130,14 @@
 
       let evaluatedAt = Date()
       let snapshot = await store.snapshot()
+      let futurePlays = await store.debugFuturePlays()
       let state = HistoryStatus.shared.state
       debugLog(
-        "history state at \(String(format: "%.3f", evaluatedAt.timeIntervalSince1970)): phase=\(state.phase) pages=\(state.pages) total=\(state.serverTotal) "
+        "history state at \(String(format: "%.3f", evaluatedAt.timeIntervalSince1970)): phase=\(state.phase) total=\(state.serverTotal) "
           + "imported=\(state.importedCount) matched=\(state.matchedCount) "
           + "unmatched=\(state.unmatchedCount) watermark=\(state.watermarkId) "
           + "bootstrapComplete=\(state.bootstrapComplete) "
-          + "earliest=\(state.earliestPlayAt.map { "\($0)" } ?? "-") future=\(snapshot.futurePlays)"
+          + "earliest=\(state.earliestPlayAt.map { "\($0)" } ?? "-") future=\(futurePlays)"
       )
       debugLog("ratings: \(RatingStore.shared.ratings.count) \(RatingStore.shared.ratings)")
       for kind in [AffinitySnapshot.Kind.artist, .genre] {
@@ -184,7 +185,9 @@
         try? await Task.sleep(nanoseconds: 1_000_000_000)
       }
       try? await Task.sleep(nanoseconds: 2_000_000_000)
-      guard let song = playerViewModel.nowPlaying else { return debugLog("rating hook: nothing playing") }
+      guard let song = playerViewModel.nowPlaying else {
+        return debugLog("rating hook: nothing playing")
+      }
       selectedTab = .nowPlaying
       playerViewModel.rateNowPlaying(rating)
       debugLog("rating hook: \(song.id ?? "") rated \(rating)")
@@ -284,16 +287,24 @@
     }
 
     // FLO_DEBUG_SCREEN=<name> pushes one screen four seconds after
-    // launch, for screenshots: albums, artists, album, playlist, artist, liked, radios,
-    // downloads, settings, queue, search (FLO_DEBUG_SEARCH=<query> fills in
-    // the query), login-error.
+    // launch, for screenshots: albums, artists, playlists, album, playlist,
+    // artist, liked, radios, downloads, settings, queue, search
+    // (FLO_DEBUG_SEARCH=<query> fills in the query); player selects the
+    // player page; login and login-error show the sign-in screen as a sheet.
     private func runDebugScreen() async {
       guard let name = ProcessInfo.processInfo.environment["FLO_DEBUG_SCREEN"] else { return }
       try? await Task.sleep(nanoseconds: 4_000_000_000)
 
       let view: AnyView
       switch name {
+      case "player":
+        guard playerViewModel.nowPlaying != nil else {
+          return debugLog("screen hook: nothing in the queue")
+        }
+        selectedTab = .nowPlaying
+        return debugLog("screen hook: showing \(name)")
       case "albums": view = AnyView(WatchAlbumsListView())
+      case "playlists": view = AnyView(WatchPlaylistsListView())
       case "artists": view = AnyView(WatchArtistsListView())
       case "album":
         guard let album = try? await LibraryAPI.getAlbum().first else {
@@ -323,10 +334,15 @@
       case "search":
         view = AnyView(
           WatchSearchView(query: ProcessInfo.processInfo.environment["FLO_DEBUG_SEARCH"] ?? ""))
-      case "login-error":
+      case "login", "login-error":
         let auth = AuthViewModel()
-        auth.alertMessage = "Wrong username or password."
-        auth.showAlert = true
+        if name == "login-error" {
+          // What a rejected sign-in leaves on the screen.
+          auth.serverUrl = "https://music.example.com"
+          auth.username = "anna"
+          auth.password = "password"
+          auth.loginError = .invalidCredentials(message: "")
+        }
         debugLoginScreen = DebugScreen(view: AnyView(WatchLoginView(viewModel: auth)))
         return debugLog("screen hook: showing \(name)")
       default: return debugLog("screen hook: unknown screen \(name)")
@@ -354,7 +370,7 @@
     }
 
     private func logMediaFiles(_ label: String) {
-      let media = LocalFileManager.shared.fileURL(for: "Media")
+      let media = LocalFileManager.shared.fileURL(for: LocalFileManager.mediaFolder)
       let files =
         FileManager.default.enumerator(atPath: media.path)?
         .compactMap { $0 as? String } ?? []

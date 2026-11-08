@@ -65,7 +65,7 @@ extension CarPlayController: @preconcurrency CPNowPlayingTemplateObserver {
       isSong: true,
       hasAlbum: !player.nowPlayingAlbumId.isEmpty,
       isStarred: player.isStarred,
-      isBoosted: RatingStore.shared.rating(for: songId) >= 4)
+      isBoosted: RatingStore.shared.rating(for: songId) == RatingStore.boost)
   }
 
   /// Shuffle and repeat show what the player reports to the remote command
@@ -140,9 +140,8 @@ extension CarPlayController: @preconcurrency CPNowPlayingTemplateObserver {
       .sink { [weak self] isLoggedIn in
         guard let self else { return }
         if isLoggedIn { return dismiss(.signedOut) }
-        // The lists pushed and the stations were the previous account's.
+        // The lists pushed were the previous account's.
         interfaceController.popToRootTemplate(animated: false, completion: nil)
-        radios.radios = []
         presentSignedOut()
       }
       .store(in: &subscriptions)
@@ -182,7 +181,7 @@ extension CarPlayController: @preconcurrency CPNowPlayingTemplateObserver {
     // more than OK, since it closes the alert too.
     let actions = [playDownloads, ok].prefix(Int(CPAlertTemplate.maximumActionCount))
     let alert = CPAlertTemplate(
-      titleVariants: ["Streaming on cellular is off"], actions: Array(actions))
+      titleVariants: [.streamingBlocked], actions: Array(actions))
     present(alert, as: .streamingBlocked)
   }
 
