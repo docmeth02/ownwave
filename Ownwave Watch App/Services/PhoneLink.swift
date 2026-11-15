@@ -9,7 +9,8 @@ import WatchKit
 
 /// The watch's side of the link with the iPhone app: it follows the phone's
 /// settings while sharing is on, signs in when the phone asks, takes albums
-/// the phone sends, and tells the phone what it holds.
+/// the phone sends, hands playback over both ways, and tells the phone what
+/// it holds.
 @MainActor final class PhoneLink: ObservableObject {
   static let shared = PhoneLink()
 
@@ -19,6 +20,15 @@ import WatchKit
   /// Songs still expected from the phone per collection: what the phone
   /// says it is sending, less what is here.
   @Published private(set) var incoming: [String: Int] = [:]
+  /// The iPhone app takes handoffs.
+  @Published private(set) var canHandOff = false
+  /// "Sync queue" follows the iPhone's: sharing is on and the phone says.
+  @Published private(set) var syncQueueFollowsPhone = false
+  /// Play on iPhone.
+  let handoff = HandoffSender(to: .iPhone)
+  /// Takes handoffs from the phone; set by WatchContentView, which owns the
+  /// player.
+  var handoffHandler: HandoffReceiver?
   private var sending: [String: Int] = [:]
 
   private let session = WCSession.default
@@ -27,6 +37,7 @@ import WatchKit
   // Inventories can finish out of order; only the newest publish sends.
   private var publishGeneration = 0
   private var heldTasks: [WKWatchConnectivityRefreshBackgroundTask] = []
+  private var activationAnswered = false
   private var observations: [NSKeyValueObservation] = []
   private var downloads: AnyCancellable?
 
@@ -59,7 +70,10 @@ import WatchKit
     // Files of the old account are dropped from now on. The login change
     // itself is published by WatchContentView.
     NotificationCenter.default.addObserver(forName: .didLogout, object: nil, queue: .main) { _ in
-      Task { @MainActor in PhoneLink.shared.forgetSends() }
+      Task { @MainActor in
+        PhoneLink.shared.forgetSends()
+        PhoneLink.shared.handoff.cancel()
+      }
     }
   }
 
@@ -85,7 +99,7 @@ import WatchKit
     guard signInRequest != nil else { return }
     signInRequest = nil
     if let error, session.isReachable {
-      session.sendMessage(Link.encode(Link.Message.signInFailed(error)), replyHandler: nil)
+      session.post(.signInFailed(error))
     }
     publishState()
   }
@@ -102,11 +116,16 @@ import WatchKit
     publishGeneration += 1
     let generation = publishGeneration
     Task {
-      var state = await Self.inventory(downloading: downloading)
+      // An inventory that could not be read would tell the phone the watch
+      // holds nothing.
+      guard var state = await Self.inventory(downloading: downloading) else {
+        return RequestLog.shared.note("phone link: downloads not read, state not sent")
+      }
       guard generation == self.publishGeneration else { return }
       state.account = account
       state.downloadBitRate = downloadBitRate
       state.incoming = incoming
+      state.handoff = true
       self.send(state)
     }
   }
@@ -114,6 +133,7 @@ import WatchKit
   // MARK: - From the receiver
 
   fileprivate func activated() {
+    activationAnswered = true
     companionChanged()
     // The last context outlives the iPhone app; only a present one is followed.
     if !session.isCompanionAppInstalled || !apply(session.receivedApplicationContext) {
@@ -127,13 +147,20 @@ import WatchKit
   fileprivate func companionChanged() {
     guard !session.isCompanionAppInstalled else { return }
     UserDefaultsManager.settingsFollowPhone = false
+    canHandOff = false
+    syncQueueFollowsPhone = false
     forgetSends()
   }
 
   /// Applies the phone's settings and sends and publishes; false for a
   /// context without them.
   @discardableResult func apply(_ context: [String: Any]) -> Bool {
-    guard let phone = Link.decode(Link.PhoneState.self, from: context) else { return false }
+    guard let phone = Link.decode(Link.PhoneState.self, from: context) else {
+      // Empty until the phone sent one; anything else is a state this build
+      // cannot read.
+      if !context.isEmpty { RequestLog.shared.note("phone link: phone state not read") }
+      return false
+    }
     RequestLog.shared.note(
       "phone link: phone share=\(phone.share) sending=\(phone.sending.values.reduce(0, +)) songs")
     // Turned off, the watch keeps the values it followed last.
@@ -153,8 +180,13 @@ import WatchKit
       if let showMixReasons = phone.showMixReasons {
         UserDefaultsManager.showMixReasons = showMixReasons
       }
+      if let syncQueue = phone.syncQueue {
+        PlayQueueSync.shared.isEnabled = syncQueue
+      }
     }
     UserDefaultsManager.settingsFollowPhone = phone.share
+    syncQueueFollowsPhone = phone.share && phone.syncQueue != nil
+    canHandOff = phone.handoff == true
     sending = phone.sending
     recountIncoming()
     publishState()
@@ -177,11 +209,41 @@ import WatchKit
     signInRequest = request
   }
 
-  /// Records a song or cover whose file is already in place.
-  fileprivate func save(_ info: Link.FileInfo) {
+  /// Moves playback to the iPhone, which may be in the background; the
+  /// watch pauses once the phone plays.
+  func playOnPhone() async {
+    guard canHandOff else { return handoff.refuse("Update Ownwave on your iPhone first.") }
+    guard session.isReachable else { return handoff.refuse("Your iPhone is not in reach.") }
+    guard let player = handoffHandler?.player else { return }
+    await handoff.send(player) { try await session.request($0) }
+  }
+
+  /// Takes playback the phone handed over, through the root view's player.
+  /// Internal for the debug hook.
+  func takeHandoff(_ handoff: Link.Handoff, reply: @escaping ([String: Any]) -> Void) {
+    guard let handoffHandler else { return reply(Link.encode(Link.Reply.unavailable)) }
+    handoffHandler.take(handoff) {
+      reply(Link.encode($0))
+    } send: {
+      WCSession.default.deliver($0)
+    }
+  }
+
+  /// Records a song or cover whose file is already in place at `file`.
+  fileprivate func save(_ info: Link.FileInfo, at file: URL) {
     defer {
       receiver.finishedDelivery()
       completeTasksIfIdle()
+    }
+    // Logged out since the receiver took the file: the file is removed,
+    // unless it replaced the file of a download that is on record.
+    guard info.accountKey == AuthService.shared.accountKey else {
+      let onRecord =
+        info.song.map {
+          DownloadStore.downloadedMediaFileIds(collectionId: info.collectionId).contains($0.id)
+        } ?? DownloadStore.hasRecord(collectionId: info.collectionId)
+      if !onRecord { try? FileManager.default.removeItem(at: file) }
+      return RequestLog.shared.note("phone link: dropped \(info.kind) for another account")
     }
     if info.kind == .song, let song = info.song {
       DownloadStore.saveAlbum(info.album)
@@ -209,21 +271,26 @@ import WatchKit
     }
   }
 
+  /// Lets the held wake-ups go once nothing is left to deliver or save; a
+  /// session that failed to activate delivers nothing.
   private func completeTasksIfIdle() {
-    guard !heldTasks.isEmpty, session.activationState == .activated, !session.hasContentPending,
-      !receiver.isDelivering
-    else { return }
+    let isIdle =
+      session.activationState == .activated
+      ? !session.hasContentPending && !receiver.isDelivering : activationAnswered
+    guard !heldTasks.isEmpty, isIdle else { return }
     heldTasks.forEach { $0.setTaskCompletedWithSnapshot(false) }
     heldTasks = []
   }
 
   /// The downloaded collections with their song counts, bitrates and songs
-  /// still downloading, the size of the downloads and the room left.
-  private static func inventory(downloading: [String: Int]) async -> Link.WatchState {
+  /// still downloading, the size of the downloads and the room left; nil
+  /// when the downloads could not be read.
+  private static func inventory(downloading: [String: Int]) async -> Link.WatchState? {
     async let bytes = LocalFileManager.shared.downloadsBytes()
-    var state = await CoreDataManager.shared.performBackground { context in
-      let collections = (try? context.fetch(PlaylistEntity.fetchRequest())) ?? []
-      let songs = (try? context.fetch(SongEntity.fetchRequest())) ?? []
+    let read = await CoreDataManager.shared.performBackground { context -> Link.WatchState? in
+      guard let collections = try? context.fetch(PlaylistEntity.fetchRequest()),
+        let songs = try? context.fetch(SongEntity.fetchRequest())
+      else { return nil }
       let byCollection = Dictionary(grouping: songs, by: \.albumId)
       var state = Link.WatchState()
       state.collections = collections.compactMap { collection in
@@ -237,6 +304,7 @@ import WatchKit
       }
       return state
     }
+    guard var state = read else { return nil }
     state.musicBytes = await bytes
     state.freeBytes = AppPlatform.freeBytes()
     return state
@@ -255,10 +323,7 @@ final class PhoneLinkReceiver: NSObject, WCSessionDelegate {
   /// comes from the Keychain when it reads.
   static func signedInAccount() -> Link.WatchState.Account? {
     guard let key = AuthService.shared.accountKey else { return nil }
-    var user = ""
-    if case .found(let auth) = KeychainManager.loadAuth() { user = auth.username }
-    return .init(
-      user: user, host: URL(string: UserDefaultsManager.serverBaseURL)?.host ?? "", key: key)
+    return .init(user: ServerAccount.username, host: ServerAccount.host, key: key)
   }
 
   var isDelivering: Bool { lock.withLock { deliveries > 0 } }
@@ -284,13 +349,27 @@ final class PhoneLinkReceiver: NSObject, WCSessionDelegate {
     Task { @MainActor in PhoneLink.shared.apply(context) }
   }
 
+  func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+    guard case .handoffResult(let id, let result) = Link.decode(Link.Message.self, from: message)
+    else { return }
+    Task { @MainActor in PhoneLink.shared.handoff.received(id: id, result: result) }
+  }
+
+  /// A handoff result the phone could not send as a message.
+  func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
+    self.session(session, didReceiveMessage: userInfo)
+  }
+
   func session(
     _ session: WCSession, didReceiveMessage message: [String: Any],
     replyHandler: @escaping ([String: Any]) -> Void
   ) {
-    guard case .signIn(let request) = Link.decode(Link.Message.self, from: message) else {
-      return replyHandler([:])
+    let decoded = Link.decode(Link.Message.self, from: message)
+    if case .play(let handoff) = decoded {
+      Task { @MainActor in PhoneLink.shared.takeHandoff(handoff, reply: replyHandler) }
+      return
     }
+    guard case .signIn(let request) = decoded else { return replyHandler([:]) }
     // A signed-in watch keeps its login; signing in again is its own choice.
     guard let account = Self.signedInAccount() else {
       replyHandler(Link.encode(Link.Reply.accepted))
@@ -325,15 +404,15 @@ final class PhoneLinkReceiver: NSObject, WCSessionDelegate {
       case .cover: DownloadStore.coverPath(id: info.collectionId)
       }
     guard let path else { return }
+    let target = LocalFileManager.shared.fileURL(for: path)
     do {
-      try LocalFileManager.shared.moveFile(
-        source: file, target: LocalFileManager.shared.fileURL(for: path))
+      try LocalFileManager.shared.moveFile(source: file, target: target)
     } catch {
       return RequestLog.shared.note("phone link: file not moved: \(error.localizedDescription)")
     }
     RequestLog.shared.note(
       "phone link: received \(info.kind) \(info.song?.title ?? info.album.name)")
     lock.withLock { deliveries += 1 }
-    Task { @MainActor in PhoneLink.shared.save(info) }
+    Task { @MainActor in PhoneLink.shared.save(info, at: target) }
   }
 }
