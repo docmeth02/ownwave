@@ -5,16 +5,21 @@
 
 import SwiftUI
 
-/// Searches the artists, albums, playlists and songs already on the phone,
+/// Searches the artists, albums, playlists and songs already on the device,
 /// so it works offline; the artist, album and playlist lists are refreshed
 /// as the Library does. The best match leads as the top result; pinned
-/// items come first in their section, marked with a pin.
+/// items come first in their section, marked with a pin. A chip narrows the
+/// results to one kind; with no query, the recent ones and shortcuts into
+/// the Library show.
 struct SearchView: View {
   @EnvironmentObject private var app: AppModel
+  @EnvironmentObject private var scene: SceneModel
   @EnvironmentObject private var albums: AlbumViewModel
   @EnvironmentObject private var player: PlayerViewModel
   @EnvironmentObject private var pins: PinStore
   @Environment(\.palette) private var palette
+  @Environment(\.contentWidth) private var width
+  @Environment(\.openLibrary) private var openLibrary
 
   /// The last queries, newest first, one per line.
   @AppStorage("recentSearches") private var storedRecents = ""
@@ -24,12 +29,29 @@ struct SearchView: View {
   @State private var songs: [Song]?
   /// Nil while there is nothing to search.
   @State private var found: Found?
+  /// The chip chosen; All while the results hold none of its kind.
+  @State private var kind = ResultKind.all
   /// The album Play still fetching its songs; a later one replaces it.
   @State private var albumPlay: Task<Void, Never>?
 
   @StateObject private var radio = ArtistRadio()
 
   private static let maxRecents = 8
+  /// The songs beside the top result in a wide column, about its height;
+  /// the rest follow the other results.
+  private static let songsBesideTop = 4
+  /// The songs All lists, the ones beside the top result included; the
+  /// Songs chip has the rest.
+  private static let songsInAll = 10
+  /// The Library's lists the empty page leads to.
+  private static let shortcuts: [LibraryChip] = [.liked, .downloads, .playlists, .albums]
+
+  /// What a chip narrows the results to.
+  private enum ResultKind: String, CaseIterable {
+    case all, artists, albums, songs
+
+    var title: String { rawValue.capitalized }
+  }
 
   /// What a search depends on: it runs again when the query or a list
   /// changes. An unchanged list keeps its storage, so comparing it is cheap.
@@ -45,6 +67,18 @@ struct SearchView: View {
     let query: String
     let results: LibrarySearch.Results
     let top: MenuTarget?
+
+    /// All, and the chips whose kind has results.
+    var kinds: [ResultKind] {
+      ResultKind.allCases.filter { kind in
+        switch kind {
+        case .all: true
+        case .artists: !results.artists.isEmpty
+        case .albums: !results.albums.isEmpty
+        case .songs: !results.songs.isEmpty
+        }
+      }
+    }
   }
 
   var body: some View {
@@ -52,26 +86,28 @@ struct SearchView: View {
       LazyVStack(alignment: .leading, spacing: 20) {
         if let found {
           results(found)
-        } else if !recents.isEmpty {
-          section("Recent") {
-            FlowLayout(spacing: 8) {
-              ForEach(recents, id: \.self) { recent in
-                Button(recent) { query = recent }.buttonStyle(ChipStyle())
-              }
-            }
-          }
+        } else {
+          emptyPage
         }
       }
-      .padding(.horizontal, 16)
+      .pageMargins()
       .padding(.top, 4)
       .padding(.bottom, 24)
     }
     .safeAreaInset(edge: .top, spacing: 0) {
-      field
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
-        .background(palette.background)
+      VStack(spacing: 12) {
+        HStack(spacing: 10) {
+          field
+          SettingsButton(onlyUnderTopBar: true)
+        }
+        if let kinds = found?.kinds, kinds.count > 1 {
+          ChipBar(options: kinds.map { ($0, $0.title, nil) }, selection: shownKind)
+        }
+      }
+      .pageMargins()
+      .padding(.top, 8)
+      .padding(.bottom, 12)
+      .background(palette.background)
     }
     .scrollDismissesKeyboard(.immediately)
     .toolbar(.hidden, for: .navigationBar)
@@ -81,13 +117,17 @@ struct SearchView: View {
       #endif
       if query.isEmpty { isFieldFocused = true }
     }
+    // Command-F, also while the tab is in front.
+    .onReceive(scene.requests) { if $0 == .search { isFieldFocused = true } }
+    // A new search starts on All; refining one keeps its chip.
+    .onChange(of: query) { if $1.isEmpty { kind = .all } }
     .artistRadio(radio)
     .task {
       albums.fetch(.artists)
       albums.fetch(.albums)
       albums.fetch(.playlists)
       // Read on every return, so a library synced meanwhile is searched. A
-      // new phone has no song library before its first mix, so Search syncs
+      // new device has no song library before its first mix, so Search syncs
       // it then.
       var library = await SmartPlaybackService.shared.loadCachedLibrary().songs
       if library.isEmpty, ConnectivityMonitor.shared.canReachServer {
@@ -158,6 +198,57 @@ struct SearchView: View {
     storedRecents.split(separator: "\n").map(String.init)
   }
 
+  /// The recent queries, and under them cards into the Library's lists.
+  @ViewBuilder private var emptyPage: some View {
+    if !recents.isEmpty {
+      section("Recent") {
+        FlowLayout(spacing: 8) {
+          ForEach(recents, id: \.self) { recent in
+            Button(recent) { query = recent }.buttonStyle(ChipStyle())
+          }
+        }
+      }
+    }
+    section("Browse") {
+      LazyVGrid(
+        columns: Array(
+          repeating: GridItem(.flexible(), spacing: 12),
+          count: PageLayout.isWide(width) ? Self.shortcuts.count : 2),
+        spacing: 12
+      ) {
+        ForEach(Self.shortcuts) { chip in
+          Button {
+            openLibrary(chip)
+          } label: {
+            HStack(spacing: 12) {
+              Image(systemName: chip.systemImage)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(palette.accent)
+                .frame(width: 26)
+              Text(chip.title).font(.rowTitle).foregroundStyle(palette.text)
+              Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 60)
+            .onPlatter()
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+        }
+      }
+    }
+  }
+
+  /// The chip on screen: the chosen one, or All while its kind has no
+  /// results.
+  private var shownKind: Binding<ResultKind> {
+    Binding {
+      found?.kinds.contains(kind) == true ? kind : .all
+    } set: {
+      kind = $0
+    }
+  }
+
   /// Keeps `query` at the front of the recent queries.
   private func remember(_ query: String) {
     let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -168,8 +259,22 @@ struct SearchView: View {
 
   // MARK: - Results
 
+  /// The chip's kind alone, each in its own layout, or everything.
   @ViewBuilder
   private func results(_ found: Found) -> some View {
+    let results = found.results
+    switch shownKind.wrappedValue {
+    case .all: allResults(found)
+    case .artists: rows(nil, pinnedFirst(results.artists.map(MenuTarget.artist)))
+    case .albums: albumGrid(pinnedFirst(results.albums.map(MenuTarget.album)))
+    case .songs: rows(nil, results.songs.map(MenuTarget.searched))
+    }
+  }
+
+  /// The top result, the albums in one row, the first songs, then the
+  /// artists and playlists.
+  @ViewBuilder
+  private func allResults(_ found: Found) -> some View {
     let results = found.results
     let top = found.top
     let artists = pinnedFirst(
@@ -179,10 +284,22 @@ struct SearchView: View {
     let playlists = pinnedFirst(
       albums.playlists.filter { $0.name.localizedStandardContains(found.query) }
         .map(MenuTarget.playlist))
-    let songs = results.songs.map(MenuTarget.searched).filter { $0.id != top?.id }
+    let allSongs = results.songs.map(MenuTarget.searched).filter { $0.id != top?.id }
+    let songs = Array(allSongs.prefix(Self.songsInAll))
+    // A wide column puts the first songs beside the top result.
+    let isWide = PageLayout.isWide(width)
+    let besideTop = isWide && top != nil ? Array(songs.prefix(Self.songsBesideTop)) : []
 
     if let top {
-      section("Top result") { topCard(top) }
+      if !besideTop.isEmpty {
+        Columns(ratio: 0.8, spacing: 24) {
+          section("Top result") { tallTopCard(top) }
+        } trailing: {
+          rows("Songs", besideTop, flows: false)
+        }
+      } else {
+        section("Top result") { topCard(top) }
+      }
     } else if playlists.isEmpty {
       Text("Nothing matches \u{201C}\(found.query)\u{201D}.")
         .font(.rowSubtitle)
@@ -192,48 +309,89 @@ struct SearchView: View {
         .padding(.vertical, 40)
     }
     if !albumTargets.isEmpty {
-      section("Albums") {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(alignment: .top, spacing: 12) {
-            ForEach(albumTargets) { target in
-              if case .album(let album) = target {
-                AlbumTile(album: album, width: 120, mark: pins.isPinned(target) ? .pinned : nil)
-                  .simultaneousGesture(TapGesture().onEnded { remember(query) })
-              }
+      // One row when wide, a shelf of two and a bit when narrow; See all
+      // while there are more.
+      let count = isWide ? AlbumGrid.smallTiles(in: width) : 2
+      section("Albums", seeAll: albumTargets.count > count ? { kind = .albums } : nil) {
+        if isWide {
+          TileShelf { ForEach(albumTargets.prefix($0)) { albumTile($0) } }
+        } else {
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 12) {
+              ForEach(albumTargets) { albumTile($0, width: 120) }
             }
+            .pageMargins()
           }
-          .padding(.horizontal, 16)
+          .pageMargins(outset: true)
         }
-        .padding(.horizontal, -16)
       }
     }
+    rows(
+      besideTop.isEmpty ? "Songs" : "More songs", Array(songs.dropFirst(besideTop.count)),
+      seeAll: allSongs.count > songs.count ? { kind = .songs } : nil)
     rows("Artists", artists)
     rows("Playlists", playlists)
-    rows("Songs", songs)
+  }
+
+  /// The Albums chip: as many to a row as fit, two on an iPhone.
+  private func albumGrid(_ targets: [MenuTarget]) -> some View {
+    let isWide = PageLayout.isWide(width)
+    return LazyVGrid(
+      columns: [
+        GridItem(
+          .adaptive(minimum: isWide ? AlbumGrid.smallTile : AlbumGrid.minimumTile),
+          spacing: isWide ? AlbumGrid.smallTileSpacing : 14)
+      ], alignment: .leading,
+      spacing: 18
+    ) {
+      ForEach(targets) { albumTile($0) }
+    }
+  }
+
+  @ViewBuilder
+  private func albumTile(_ target: MenuTarget, width: CGFloat? = nil) -> some View {
+    if case .album(let album) = target {
+      AlbumTile(album: album, width: width, mark: pins.isPinned(target) ? .pinned : nil)
+        .simultaneousGesture(TapGesture().onEnded { remember(query) })
+    }
   }
 
   private func pinnedFirst(_ targets: [MenuTarget]) -> [MenuTarget] {
     LibrarySearch.pinnedFirst(targets, isPinned: pins.isPinned)
   }
 
-  private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+  /// A titled part of the results; `seeAll` picks the chip with the rest.
+  private func section(
+    _ title: String, seeAll: (() -> Void)? = nil, @ViewBuilder content: () -> some View
+  ) -> some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text(title)
-        .font(.rowSubtitle.weight(.semibold))
-        .foregroundStyle(palette.secondary)
-        .padding(.horizontal, 4)
+      HStack(alignment: .firstTextBaseline) {
+        Text(title)
+          .font(.rowSubtitle.weight(.semibold))
+          .foregroundStyle(palette.secondary)
+        Spacer(minLength: 0)
+        if let seeAll { Button("See all", action: seeAll).seeAllStyle() }
+      }
+      .padding(.horizontal, 4)
       content()
     }
   }
 
-  /// Artists, playlists or songs as rows on one platter.
+  /// Artists, playlists or songs as rows on one platter, in two columns in a
+  /// wide column unless they sit in one of its halves; untitled on a chip's
+  /// own page.
   @ViewBuilder
-  private func rows(_ title: String, _ targets: [MenuTarget]) -> some View {
+  private func rows(
+    _ title: String?, _ targets: [MenuTarget], flows: Bool = true, seeAll: (() -> Void)? = nil
+  ) -> some View {
     if !targets.isEmpty {
-      section(title) {
-        Platter {
-          ForEach(targets) { row($0) }
-        }
+      let platter = Platter(flows: flows) {
+        ForEach(targets) { row($0) }
+      }
+      if let title {
+        section(title, seeAll: seeAll) { platter }
+      } else {
+        platter
       }
     }
   }
@@ -242,7 +400,9 @@ struct SearchView: View {
   private func row(_ target: MenuTarget) -> some View {
     switch target {
     case .song(let song, _, _):
-      SongRow(song: song, menu: target, artSize: 42) {
+      // The album tells two versions of one title apart.
+      let subtitle = [song.artist, song.albumName].filter { !$0.isEmpty }.joined(separator: " · ")
+      SongRow(song: song, menu: target, subtitle: subtitle, artSize: 42) {
         play(song)
       } trailing: {
         EmptyView()
@@ -334,7 +494,36 @@ struct SearchView: View {
     .itemMenu(target)
   }
 
-  private func topArt(_ target: MenuTarget) -> some View {
+  /// The top result beside the songs in a wide column: its art on top, the
+  /// name large at the foot beside the round button, as tall as the songs.
+  private func tallTopCard(_ target: MenuTarget) -> some View {
+    HStack(alignment: .bottom, spacing: 12) {
+      opening(target) {
+        VStack(alignment: .leading, spacing: 0) {
+          topArt(target, side: 72)
+          Spacer(minLength: 18)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(target.title)
+              .font(.brand(26, relativeTo: .title))
+              .foregroundStyle(palette.text)
+            Text(target.searchSubtitle)
+              .font(.rowSubtitle)
+              .foregroundStyle(palette.secondary)
+          }
+          .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .padding([.vertical, .leading], 20)
+        .contentShape(Rectangle())
+      }
+      topAction(target, side: 48)
+        .padding([.trailing, .bottom], 20)
+    }
+    .onPlatter()
+    .itemMenu(target)
+  }
+
+  private func topArt(_ target: MenuTarget, side: CGFloat = 64) -> some View {
     Group {
       switch target {
       case .song(let song, _, _): CoverArt(albumId: song.albumId, radius: 12)
@@ -342,7 +531,7 @@ struct SearchView: View {
       default: GlyphTile.artist
       }
     }
-    .frame(width: 64, height: 64)
+    .frame(width: side, height: side)
     .overlay(alignment: .topTrailing) {
       if pins.isPinned(target) {
         Image(systemName: "pin.fill")
@@ -357,7 +546,7 @@ struct SearchView: View {
   }
 
   @ViewBuilder
-  private func topAction(_ target: MenuTarget) -> some View {
+  private func topAction(_ target: MenuTarget, side: CGFloat = 44) -> some View {
     switch target {
     case .artist(let artist):
       Button {
@@ -369,25 +558,25 @@ struct SearchView: View {
           Image(systemName: Glyph.radio)
         }
       }
-      .buttonStyle(FillButtonStyle(height: 44))
-      .frame(width: 44)
+      .buttonStyle(FillButtonStyle(height: side))
+      .frame(width: side)
       .disabled(player.isGeneratingMix)
       .accessibilityLabel("Artist Radio")
     case .album(let album):
-      playButton { play(album) }
+      playButton(side: side) { play(album) }
     case .song(let song, _, _):
-      playButton { play(song) }
+      playButton(side: side) { play(song) }
     case .playlist, .radio:
       EmptyView()
     }
   }
 
-  private func playButton(_ action: @escaping () -> Void) -> some View {
+  private func playButton(side: CGFloat, _ action: @escaping () -> Void) -> some View {
     Button(action: action) {
       Image(systemName: "play.fill")
     }
-    .buttonStyle(FillButtonStyle(height: 44))
-    .frame(width: 44)
+    .buttonStyle(FillButtonStyle(height: side))
+    .frame(width: side)
     .accessibilityLabel("Play")
   }
 
@@ -395,7 +584,7 @@ struct SearchView: View {
 
   private func play(_ song: Song) {
     remember(query)
-    app.play(SongCollection.search(song))
+    scene.play(SongCollection.search(song))
   }
 
   /// The album's songs as Play Next would queue them: from the library or
@@ -411,23 +600,27 @@ struct SearchView: View {
         serverReachable: ConnectivityMonitor.shared.canReachServer
       ).songs
       guard !Task.isCancelled, app.player.userStarts == starts else { return }
-      guard !album.songs.isEmpty else { return app.show(.notAvailableOffline) }
-      app.play(album)
+      guard !album.songs.isEmpty else { return scene.show(.notAvailableOffline) }
+      scene.play(album)
     }
   }
 
   /// Artist Radio as the artist's screen starts it.
   private func startRadio(_ artist: Artist) {
     remember(query)
-    radio.start(artist, app: app)
+    radio.start(artist, in: scene)
   }
 
   #if DEBUG
     /// Simulator verification only: FLO_DEBUG_SEARCH=<query> types a query,
-    /// as on the watch.
+    /// as on the watch; FLO_DEBUG_SEARCH_CHIP=artists|albums|songs picks a
+    /// chip.
     private func applyDebugQuery() {
-      guard query.isEmpty, let debugQuery = ProcessInfo.processInfo.environment["FLO_DEBUG_SEARCH"]
-      else { return }
+      let environment = ProcessInfo.processInfo.environment
+      if let chip = environment["FLO_DEBUG_SEARCH_CHIP"].flatMap({ ResultKind(rawValue: $0) }) {
+        kind = chip
+      }
+      guard query.isEmpty, let debugQuery = environment["FLO_DEBUG_SEARCH"] else { return }
       query = debugQuery
     }
   #endif

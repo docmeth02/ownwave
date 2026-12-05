@@ -18,11 +18,13 @@ enum TasteSegment: String, CaseIterable, Identifiable {
 /// back here.
 struct TasteView: View {
   @EnvironmentObject private var app: AppModel
+  @EnvironmentObject private var scene: SceneModel
   // Liked follows the heart of the song playing.
   @EnvironmentObject private var player: PlayerViewModel
   @EnvironmentObject private var albumViewModel: AlbumViewModel
   @Environment(\.palette) private var palette
   @Environment(\.openLibrary) private var openLibrary
+  @Environment(\.contentWidth) private var width
   @ObservedObject private var mixes = RecommendationLog.shared
   @ObservedObject private var ratings = RatingStore.shared
 
@@ -43,15 +45,14 @@ struct TasteView: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 18) {
-        PageTitle("Your Taste")
-        segments
+        titleRow
         if let summary {
           content(summary)
         } else {
           StateView(kind: .loading)
         }
       }
-      .padding(.horizontal, 16)
+      .pageMargins()
       .padding(.top, 8)
       .padding(.bottom, 24)
     }
@@ -62,16 +63,44 @@ struct TasteView: View {
     .task(
       id: Inputs(
         mixPlayedAt: mixes.played.first?.at, songRatings: ratings.ratings,
-        artistRatings: ratings.artistRatings, isNowPlayingShown: app.isNowPlayingPresented)
+        artistRatings: ratings.artistRatings, isNowPlayingShown: scene.isNowPlayingPresented)
     ) {
       albumViewModel.fetch(.starredSongs, maxAge: ListState.reloadAfter)
       await reload()
     }
     // The tour's step here points at the recipe on Profile.
-    .onChange(of: app.tour, initial: true) { if $1 == .taste { segment = .profile } }
+    .onChange(of: scene.tour, initial: true) { if $1 == .taste { segment = .profile } }
     #if DEBUG
       .onAppear { applyDebugSegment() }
     #endif
+  }
+
+  /// The title over the chips; in a wide column the chips sit at the title's
+  /// trailing edge, as long as they fit there. The gear ends the row under
+  /// the bar at the top.
+  @ViewBuilder private var titleRow: some View {
+    if PageLayout.isWide(width) {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 16) {
+          PageTitle("Your Taste")
+          segments.fixedSize()
+          SettingsButton(onlyUnderTopBar: true)
+        }
+        stacked
+      }
+    } else {
+      stacked
+    }
+  }
+
+  private var stacked: some View {
+    VStack(spacing: 18) {
+      HStack {
+        PageTitle("Your Taste")
+        SettingsButton(onlyUnderTopBar: true)
+      }
+      segments
+    }
   }
 
   private var segments: some View {
@@ -86,25 +115,31 @@ struct TasteView: View {
         likedCount: app.likedSongs.count,
         openLiked: { openLibrary(.liked) }, open: { segment = $0 })
     case .top:
-      list(isEmpty: summary.top.isEmpty, empty: "No plays in the last 60 days yet.") {
+      list(
+        isEmpty: summary.top.isEmpty, empty: "No plays in the last 60 days yet.",
+        systemImage: "chart.bar"
+      ) {
         ForEach(Array(summary.top.enumerated()), id: \.element.id) { rank, artist in
           TopRow(rank: rank + 1, artist: artist)
         }
       }
     case .boosted:
-      list(isEmpty: summary.boosted.isEmpty, empty: "Nothing boosted yet.") {
-        ForEach(summary.boosted) { row in
-          ratedRow(row, action: "Unboost") { unrate(row, toast: "Boost removed") }
-        }
-      }
+      rated(
+        summary.boosted, action: "Unboost", toast: "Boost removed",
+        empty:
+          "Nothing boosted yet. Songs and artists you rate 5 stars come up more in your mixes.",
+        systemImage: "star")
     case .avoided:
-      list(isEmpty: summary.avoided.isEmpty, empty: "Nothing avoided.") {
-        ForEach(summary.avoided) { row in
-          ratedRow(row, action: "Allow") { unrate(row, toast: "Allowed again") }
-        }
-      }
+      rated(
+        summary.avoided, action: "Allow", toast: "Allowed again",
+        empty: "Nothing avoided. Songs and artists you rate 1 star stay out of your mixes.",
+        systemImage: "hand.raised")
     case .skips:
-      list(isEmpty: summary.skips.isEmpty, empty: "No recent skips.") {
+      list(
+        isEmpty: summary.skips.isEmpty,
+        empty: "No recent skips. A song you skip is less likely in your mixes for about 2 weeks.",
+        systemImage: "forward.end"
+      ) {
         ForEach(summary.skips) { skip in
           ItemRow(
             art: .cover(albumId: skip.albumId), title: skip.title, subtitle: skip.subtitle,
@@ -117,20 +152,42 @@ struct TasteView: View {
     }
   }
 
-  /// The segment's rows on one platter, or its empty text there.
+  /// The segment's rows on one platter, in two columns in a wide column, or
+  /// its empty text there under a glyph.
   @ViewBuilder private func list(
-    isEmpty: Bool, empty: String, @ViewBuilder rows: () -> some View
+    isEmpty: Bool, empty: String, systemImage: String, @ViewBuilder rows: () -> some View
   ) -> some View {
-    Platter {
+    Platter(flows: !isEmpty) {
       if isEmpty {
-        Text(empty)
-          .font(.rowSubtitle)
-          .foregroundStyle(palette.secondary)
-          .multilineTextAlignment(.center)
-          .frame(maxWidth: .infinity)
-          .padding(.vertical, 28)
+        StateView(kind: .empty(empty), systemImage: systemImage)
       } else {
         rows()
+      }
+    }
+  }
+
+  /// Boosted or avoided: the artists, then the songs, each under its
+  /// heading and left out while empty.
+  @ViewBuilder private func rated(
+    _ rows: [TasteSummary.Rated], action: String, toast: String, empty: String,
+    systemImage: String
+  ) -> some View {
+    if rows.isEmpty {
+      list(isEmpty: true, empty: empty, systemImage: systemImage) {}
+    } else {
+      ForEach([("Artists", TasteSummary.Rated.Kind.artist), ("Songs", .song)], id: \.0) {
+        heading, kind in
+        let part = rows.filter { $0.kind == kind }
+        if !part.isEmpty {
+          VStack(spacing: 12) {
+            SectionTitle(heading)
+            Platter(flows: true) {
+              ForEach(part) { row in
+                ratedRow(row, action: action) { unrate(row, toast: toast) }
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -138,11 +195,15 @@ struct TasteView: View {
   private func ratedRow(
     _ row: TasteSummary.Rated, action: String, perform: @escaping () -> Void
   ) -> some View {
-    ItemRow(
-      art: row.kind == .song ? .cover(albumId: row.albumId) : .glyph(.artist), title: row.title,
-      subtitle: row.subtitle, artSize: 40
-    ) {
+    ItemRow(art: art(row), title: row.title, subtitle: row.subtitle, artSize: 40) {
       actionButton(action, perform: perform)
+    }
+  }
+
+  private func art(_ row: TasteSummary.Rated) -> RowArt {
+    switch row.kind {
+    case .song: .cover(albumId: row.albumId)
+    case .artist: row.artist.map(RowArt.artist) ?? .glyph(.artist)
     }
   }
 
@@ -172,7 +233,7 @@ struct TasteView: View {
     rate(row, 0)
     summary?.boosted.removeAll { $0.kind == row.kind && $0.id == row.id }
     summary?.avoided.removeAll { $0.kind == row.kind && $0.id == row.id }
-    app.show("\(toast) · \(row.title)") {
+    scene.show("\(toast) · \(row.title)") {
       // Taking back the change avoids nothing new.
       rate(row, stars, skipsPlaying: false)
       Task { await reload() }
@@ -187,12 +248,12 @@ struct TasteView: View {
     }
   }
 
-  /// Skips live in this iPhone's journal only, so the toast says so.
+  /// Skips live in this device's journal only, so the toast says so.
   private func forget(_ skip: TasteSummary.Skip) {
     let rows = PlaybackJournal.shared.forgetSkips(songId: skip.songId)
-    guard !rows.isEmpty else { return app.show("Could not undo the skip") }
+    guard !rows.isEmpty else { return scene.show("Could not undo the skip") }
     summary?.skips.removeAll { $0.id == skip.id }
-    app.show("Skip undone on this iPhone · \(skip.title)") {
+    scene.show("Skip undone on this \(AppPlatform.deviceName) · \(skip.title)") {
       PlaybackJournal.shared.restoreSkips(rows)
       Task { await reload() }
     }
@@ -241,31 +302,71 @@ private struct TasteProfile: View {
   let open: (TasteSegment) -> Void
 
   @Environment(\.palette) private var palette
+  @Environment(\.contentWidth) private var width
 
   var body: some View {
-    VStack(spacing: 12) {
-      RecipeCard(recipe: summary.recipe, size: summary.recipeSize).tourAnchor(.taste)
-      soundCard
-      VarietyCard()
-      LazyVGrid(
-        columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2), spacing: 12
-      ) {
-        StatTile(value: likedCount, label: "Liked", color: .liked, action: openLiked)
-        StatTile(value: summary.boosted.count, label: "Boosted", color: .warning) {
-          open(.boosted)
+    // A wide column pairs the cards, each pair as tall as its taller card.
+    if PageLayout.isWide(width) {
+      VStack(spacing: 16) {
+        Columns(spacing: 16) {
+          recipeCard(fillsHeight: true)
+        } trailing: {
+          VarietyCard().tasteCard(fillsHeight: true)
         }
-        StatTile(value: summary.avoided.count, label: "Avoided", color: .destructive) {
-          open(.avoided)
+        Columns(ratio: 1.35, spacing: 16) {
+          soundCard(isWide: true)
+        } trailing: {
+          VStack(spacing: 12) {
+            HStack(spacing: 12) {
+              stats[0]
+              stats[1]
+            }
+            HStack(spacing: 12) {
+              stats[2]
+              stats[3]
+            }
+          }
         }
-        // Skips make a song less likely for a while; nothing is held back.
-        StatTile(value: summary.skips.count, label: "Skipped lately", color: palette.secondary) {
-          open(.skips)
+      }
+    } else {
+      VStack(spacing: 12) {
+        recipeCard(fillsHeight: false)
+        soundCard(isWide: false)
+        VarietyCard().tasteCard(fillsHeight: false)
+        LazyVGrid(
+          columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2), spacing: 12
+        ) {
+          ForEach(stats.indices, id: \.self) { stats[$0] }
         }
       }
     }
   }
 
-  private var soundCard: some View {
+  private func recipeCard(fillsHeight: Bool) -> some View {
+    RecipeCard(recipe: summary.recipe, size: summary.recipeSize)
+      .tasteCard(fillsHeight: fillsHeight)
+      .tourAnchor(.taste)
+  }
+
+  private var stats: [StatTile] {
+    [
+      StatTile(value: likedCount, label: "Liked", color: .liked, action: openLiked),
+      StatTile(value: summary.boosted.count, label: "Boosted", color: .warning) {
+        open(.boosted)
+      },
+      StatTile(value: summary.avoided.count, label: "Avoided", color: .destructive) {
+        open(.avoided)
+      },
+      // Skips make a song less likely for a while; nothing is held back.
+      StatTile(value: summary.skips.count, label: "Skipped lately", color: palette.secondary) {
+        open(.skips)
+      },
+    ]
+  }
+
+  /// The treemap stays narrow in a narrow column; in a wide one it takes the
+  /// card's width.
+  private func soundCard(isWide: Bool) -> some View {
     VStack(spacing: 10) {
       CardHeader(title: "Your sound", meta: "Last 60 days").padding(.horizontal, 2)
       let artists = Array(summary.top.prefix(5))
@@ -277,12 +378,20 @@ private struct TasteProfile: View {
           .padding(.horizontal, 2)
       } else {
         Treemap(artists: artists)
-          .frame(maxWidth: 338)
-          .frame(height: 220)
+          .frame(maxWidth: isWide ? nil : 338)
+          .frame(height: isWide ? 260 : 220)
       }
     }
     .padding(EdgeInsets(top: 18, leading: 16, bottom: 16, trailing: 16))
-    .onPlatter()
+    .tasteCard(fillsHeight: isWide)
+  }
+}
+
+extension View {
+  /// A Taste card's platter; beside another card it takes that one's height,
+  /// its content at the top.
+  fileprivate func tasteCard(fillsHeight: Bool) -> some View {
+    frame(maxHeight: fillsHeight ? .infinity : nil, alignment: .top).onPlatter()
   }
 }
 
@@ -352,7 +461,6 @@ private struct VarietyCard: View {
         .fixedSize(horizontal: false, vertical: true)
     }
     .padding(EdgeInsets(top: 18, leading: 16, bottom: 16, trailing: 16))
-    .onPlatter()
     .sensoryFeedback(.selection, trigger: variety)
     .onChange(of: variety) { WatchLink.shared.updateWatch() }
   }
@@ -468,7 +576,6 @@ private struct RecipeCard: View {
     }
     .padding(18)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .onPlatter()
   }
 
   /// One segment per kind in the mix, as wide as its share.
@@ -608,9 +715,15 @@ private struct StatTile: View {
       VStack(alignment: .leading, spacing: 8) {
         RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 20, height: 4)
         Text("\(value)").font(.pageTitle.monospacedDigit())
-        Text(label).font(.rowSubtitle).foregroundStyle(palette.secondary).lineLimit(1)
+        Text(label)
+          .font(.rowSubtitle)
+          .foregroundStyle(palette.secondary)
+          .lineLimit(1)
+          // The narrowest wide column leaves a tile less than its label.
+          .minimumScaleFactor(0.8)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
+      // Fills a tile stretched to the cards beside the stats.
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .padding(16)
       .background(palette.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
       .contentShape(Rectangle())

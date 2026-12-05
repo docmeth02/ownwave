@@ -9,6 +9,8 @@ import SwiftUI
 enum RowArt {
   case cover(albumId: String)
   case glyph(GlyphTile)
+  /// The artist's picture, or the microphone tile.
+  case artist(Artist)
 }
 
 /// A list row: art, title and subtitle, and an optional trailing view. The
@@ -32,6 +34,8 @@ struct ItemRow<Trailing: View>: View {
         CoverArt(albumId: albumId, radius: 7).frame(width: artSize, height: artSize)
       case .glyph(let tile):
         tile.frame(width: artSize, height: artSize)
+      case .artist(let artist):
+        ArtistArt(artist: artist).frame(width: artSize, height: artSize)
       }
       VStack(alignment: .leading, spacing: 2) {
         Text(title)
@@ -92,23 +96,39 @@ extension View {
 }
 
 /// Rows on one platter with hairlines between them, as the design groups
-/// lists.
+/// lists. A list whose order matters little `flows` into two columns in a
+/// wide column, the first half on the left.
 struct Platter<Content: View>: View {
+  var flows = false
   @ViewBuilder var content: Content
 
   @Environment(\.palette) private var palette
+  @Environment(\.contentWidth) private var width
 
   var body: some View {
-    VStack(spacing: 0) {
-      Group(subviews: content) { rows in
-        ForEach(rows) { row in
-          if row.id != rows.first?.id { palette.hairline.frame(height: 1).padding(.leading, 12) }
-          row
+    Group(subviews: content) { rows in
+      if flows, PageLayout.isWide(width) {
+        let half = (rows.count + 1) / 2
+        Columns(spacing: 24) {
+          column(rows[..<half])
+        } trailing: {
+          column(rows[half...])
         }
+      } else {
+        column(rows[...])
       }
     }
     .padding(.horizontal, 12)
     .onPlatter()
+  }
+
+  private func column(_ rows: SubviewsCollection.SubSequence) -> some View {
+    VStack(spacing: 0) {
+      ForEach(rows) { row in
+        if row.id != rows.first?.id { palette.hairline.frame(height: 1).padding(.leading, 12) }
+        row
+      }
+    }
   }
 }
 
@@ -197,6 +217,8 @@ struct StateView: View {
   }
 
   let kind: Kind
+  /// A glyph over an empty list's text.
+  var systemImage: String?
 
   @Environment(\.palette) private var palette
 
@@ -206,7 +228,12 @@ struct StateView: View {
       case .loading:
         ProgressView()
       case .empty(let text):
-        Text(text).foregroundStyle(palette.secondary)
+        if let systemImage {
+          Image(systemName: systemImage)
+            .font(.system(size: 34, weight: .light))
+            .foregroundStyle(palette.secondary.opacity(0.6))
+        }
+        Text(text).foregroundStyle(palette.secondary).multilineTextAlignment(.center)
       case .error(let text, let retry):
         Text(text).foregroundStyle(palette.secondary).multilineTextAlignment(.center)
         Button("Try Again", action: retry)
