@@ -20,6 +20,8 @@ struct WatchSettingsView: View {
   @AppStorage(UserDefaultsKeys.downloadBitRate) private var downloadBitRate: String?
   @AppStorage(UserDefaultsKeys.downloadOverCellular)
   private var downloadOverCellular = UserDefaultsManager.downloadOverCellular
+  @AppStorage(UserDefaultsKeys.syncPlaylists)
+  private var syncPlaylists = UserDefaultsManager.syncPlaylists
   @AppStorage(UserDefaultsKeys.settingsFollowPhone)
   private var settingsFollowPhone = UserDefaultsManager.settingsFollowPhone
   @AppStorage(UserDefaultsKeys.streamCacheMaxSize)
@@ -72,8 +74,16 @@ struct WatchSettingsView: View {
         }
         .tint(Dusk.fill)
         .disabled(settingsFollowPhone)
-        // Outside the group: an iPhone before build 51 shares the settings
-        // above but not this one.
+        // Outside the group: an older iPhone shares the settings above but
+        // not these.
+        Toggle(isOn: $syncPlaylists) {
+          IconRowLabel(title: "Sync playlists", systemImage: Glyph.playlist)
+        }
+        .joined(.middle)
+        .tint(Dusk.fill)
+        .disabled(phone.syncPlaylistsFollowsPhone)
+        .debugAnchor("syncPlaylists")
+        .onChange(of: syncPlaylists) { PlaylistSync.shared.checkIfDue() }
         Toggle(isOn: $queueSync.isEnabled) {
           IconRowLabel(title: "Sync queue", systemImage: "arrow.triangle.2.circlepath")
         }
@@ -142,6 +152,10 @@ struct WatchSettingsView: View {
     // Not 0, at which watchOS leaves the list's last row undrawn.
     .environment(\.defaultMinListRowHeight, 1)
     .brandNavigationTitle("Settings")
+    #if DEBUG
+      // The row on top, its section's footer under it.
+      .modifier(DebugScroll(variable: "FLO_DEBUG_SETTINGS_SCROLL", position: .top))
+    #endif
     .measuresStorage($storage, trigger: storageChanges)
     // Sent by Clear Downloads and by a download removed elsewhere.
     .onReceive(downloads.downloadsRemoved) { storageChanges += 1 }
@@ -242,11 +256,15 @@ struct WatchSettingsView: View {
   }
 
   private var playbackFooter: String {
-    switch (settingsFollowPhone, phone.syncQueueFollowsPhone) {
-    case (true, true): "Follows your iPhone"
-    case (true, false): "Follows your iPhone, except Sync queue."
+    switch (settingsFollowPhone, phone.syncQueueFollowsPhone, phone.syncPlaylistsFollowsPhone)
+    {
+    case (true, true, true): "Follows your iPhone"
+    case (true, false, true): "Follows your iPhone, except Sync queue."
+    case (true, true, false): "Follows your iPhone, except Sync playlists."
+    case (true, false, false):
+      "Follows your iPhone, except Sync playlists and Sync queue."
     default:
-      "Keep Playing continues with Smart Shuffle when the queue ends. Sync queue lets your iPhone continue it. Cellular is used only without Wi-Fi or iPhone."
+      "Keep Playing continues with Smart Shuffle when the queue ends. Sync queue lets your iPhone continue it. Sync playlists brings their downloads up to date once a day. Cellular is used only without Wi-Fi or iPhone."
     }
   }
 

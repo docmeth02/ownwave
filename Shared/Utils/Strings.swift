@@ -20,8 +20,13 @@ extension Int64 {
 extension String {
   /// Songs neither on the device nor reachable on the server.
   static let notAvailableOffline = "Not available offline"
+  /// The server was asked for a collection's songs and gave no usable answer.
+  static let songsNotLoaded = "Could not load the songs"
   /// The phone while `TranscodingSettings.streamingBitRate` is nil.
   static let streamingBlocked = "Streaming on cellular is off"
+  /// Core Data runs in memory (`CoreDataManager.isUsingVolatileStore`).
+  static let storageUnavailable =
+    "Storage unavailable: history, downloads and queued scrobbles are not saved until the app restarts."
 
   /// The string cut to at most `length` characters, the last one an ellipsis.
   func truncated(to length: Int) -> String {
@@ -53,13 +58,34 @@ extension Playlist {
     return songsAndLength(songCount, seconds: duration)
   }
 
-  /// "Playlist · 3 songs · 16 min" for its screen, from the server's counts
+  /// Its row's line with "Smart" before the counts of a smart playlist.
+  var markedSummary: String {
+    guard isSmart else { return summary }
+    return songCount > 0 ? "Smart · " + summary : "Smart playlist"
+  }
+
+  /// What its screen says when the server lists no songs for it.
+  var emptyText: String { isSmart ? "No songs match these rules" : "No songs yet" }
+
+  /// What its songs follow from, for a screen that reloads them when it
+  /// changes: a smart playlist's rules, since the server stamps its date at
+  /// each build, and the date of a playlist of picked songs.
+  var songsStamp: SongsStamp { SongsStamp(rules: rules, updatedAt: isSmart ? "" : updatedAt) }
+
+  struct SongsStamp: Hashable {
+    let rules: SmartRules?
+    let updatedAt: String
+  }
+
+  /// "Playlist · 3 songs · 16 min", or "Smart · …", for its screen, from the server's counts
   /// until `songs` are loaded.
-  func meta(loaded songs: [Song]) -> String {
+  func meta(loaded songs: [Song], isListed: Bool = false) -> String {
     var length = songs.countAndLength
-    if length.isEmpty, songCount > 0 {
+    // An empty list the server gave is empty, whatever the count said before.
+    if length.isEmpty, songCount > 0, !isListed {
       length = songsAndLength(songCount, seconds: duration)
     }
-    return length.isEmpty ? "Playlist" : "Playlist · " + length
+    if length.isEmpty { return isSmart ? "Smart playlist" : "Playlist" }
+    return (isSmart ? "Smart · " : "Playlist · ") + length
   }
 }

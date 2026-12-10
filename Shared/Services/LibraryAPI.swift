@@ -104,10 +104,72 @@ enum LibraryAPI {
       API.NDEndpoint.getPlaylists, ["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"])
   }
 
+  /// A playlist's songs in its order. Reading them is what makes the server
+  /// build a smart playlist from its rules again.
   static func getSongsByPlaylist(id: String) async throws -> [Song] {
     try await ndList(
       "\(API.NDEndpoint.getPlaylists)/\(id)/tracks",
       ["playlist_id": id, "_start": 0, "_end": 0, "_order": "ASC", "_sort": "id"])
+  }
+
+  /// Creates a smart playlist, private to its owner; the server's id of it.
+  static func createPlaylist(name: String, rules: SmartRules) async throws -> String {
+    struct Created: Decodable { let id: String }
+    let data = try await APIManager.shared.ndWrite(
+      .post, endpoint: API.NDEndpoint.getPlaylists,
+      body: .object(["name": .string(name), "public": .bool(false), "rules": rules.raw]))
+    return try JSONDecoder().decode(Created.self, from: data).id
+  }
+
+  /// Changes a playlist's name and, when given, its rules, which replace the
+  /// stored ones whole. What is not sent stays as it is.
+  static func updatePlaylist(id: String, name: String, rules: SmartRules? = nil) async throws {
+    var body: [String: JSONValue] = ["name": .string(name)]
+    if let rules { body["rules"] = rules.raw }
+    try await APIManager.shared.ndWrite(
+      .put, endpoint: "\(API.NDEndpoint.getPlaylists)/\(id)", body: .object(body))
+  }
+
+  /// Creates a playlist of `songIds` in their order, private to its owner;
+  /// the server's id of it.
+  static func createPlaylist(name: String, songIds: [String]) async throws -> String {
+    let response: DataResponse<SubsonicEnvelope<CreatedPlaylist>, AFError> =
+      await APIManager.shared.subsonicPost(
+        endpoint: API.SubsonicEndpoint.createPlaylist,
+        form: PlaylistForm.Create(name: name, songId: songIds))
+    guard let id = try response.result.get().payload({ $0?.id }) else {
+      throw AFError.responseSerializationFailed(reason: .inputDataNilOrZeroLength)
+    }
+    return id
+  }
+
+  /// Changes a playlist of picked songs in one request: a new name when
+  /// given, its first `replacing` songs taken out, then `adding` appended in
+  /// their order. With `replacing` at or above its length the playlist
+  /// becomes `adding`; rows past its end are ignored by the server.
+  static func changePlaylist(
+    id: String, name: String? = nil, replacing: Int = 0, adding songIds: [String]
+  ) async throws {
+    let response: DataResponse<SubsonicEnvelope<BasicResponse>, AFError> =
+      await APIManager.shared.subsonicPost(
+        endpoint: API.SubsonicEndpoint.updatePlaylist,
+        form: PlaylistForm.Change(
+          playlistId: id, name: name, songIndexToRemove: Array(0..<replacing),
+          songIdToAdd: songIds))
+    if let failure = try response.result.get().failure { throw failure }
+  }
+
+  static func deletePlaylist(id: String) async throws {
+    try await APIManager.shared.ndWrite(
+      .delete, endpoint: "\(API.NDEndpoint.getPlaylists)/\(id)")
+  }
+
+  /// The genre names of the library, by name.
+  static func getGenres() async throws -> [String] {
+    struct Genre: Decodable { let name: String }
+    let genres: [Genre] = try await ndList(
+      API.NDEndpoint.getGenres, ["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"])
+    return genres.map(\.name)
   }
 
   /// A whole list from Navidrome's own API.
@@ -153,17 +215,26 @@ enum LibraryAPI {
     return (rows, total)
   }
 
+  /// The plays the server logged from `from` to `to`, Unix seconds, both
+  /// included.
+  static func getScrobbles(from: Int64, to: Int64) async throws -> [ScrobbleRow] {
+    let params: [String: Any] = [
+      "_start": 0, "_end": 50, "_sort": "id", "_order": "DESC", "from": from, "to": to,
+    ]
+
+    let response: DataResponse<[ScrobbleRow], AFError> =
+      await APIManager.shared.ndRequest(endpoint: API.NDEndpoint.getScrobbles, parameters: params)
+    return try response.result.get()
+  }
+
   /// Downloads the cover art `artId` as the stored cover of `id`; without
   /// `overwrite` a cover already stored stays.
-  @discardableResult
-  static func downloadCover(artId: String, as id: String, overwrite: Bool = true) async throws
-    -> URL
-  {
+  static func downloadCover(artId: String, as id: String, overwrite: Bool = true) async throws {
     let params: [String: Any] = ["id": artId, "size": AppPlatform.coverArtSize]
 
     let tempFile = try await APIManager.shared.subsonicDownload(
       endpoint: API.SubsonicEndpoint.coverArt, parameters: params)
-    return try LocalFileManager.shared.moveFile(
+    try LocalFileManager.shared.moveFile(
       source: tempFile,
       target: LocalFileManager.shared.fileURL(for: DownloadStore.coverPath(id: id)),
       forceOverride: overwrite)
@@ -177,5 +248,21 @@ enum LibraryAPI {
     let params: [String: Any] = ["id": mediaFileId, "format": format, "bitrate": kbps]
     return URL(string: subsonicURL(endpoint: API.SubsonicEndpoint.download, parameters: params))
       .map { URLRequest(url: $0) }
+  }
+}
+
+/// The bodies of the Subsonic playlist writes, their fields in the order
+/// sent.
+enum PlaylistForm {
+  struct Create: Encodable {
+    let name: String
+    let songId: [String]
+  }
+
+  struct Change: Encodable {
+    let playlistId: String
+    let name: String?
+    let songIndexToRemove: [Int]
+    let songIdToAdd: [String]
   }
 }

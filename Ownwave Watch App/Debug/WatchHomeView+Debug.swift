@@ -3,9 +3,9 @@
 //  Ownwave Watch App
 //
 
-#if DEBUG
-  import SwiftUI
+import SwiftUI
 
+#if DEBUG
   // Simulator verification only. FLO_DEBUG_FETCH_ALBUMS=1 loads the album list
   // two seconds after launch, =now right away (racing the launch re-login), and
   // logs what the request log recorded.
@@ -26,21 +26,37 @@
     }
   }
 
-  /// FLO_DEBUG_HOME_SCROLL=<anchor> (a `WatchHomeView.Anchor`) scrolls that
-  /// row to the bottom of the screen five seconds after Home appears.
-  struct DebugHomeScroll: ViewModifier {
+  /// `variable`=<anchor> scrolls the view marked `debugAnchor(<anchor>)` to
+  /// `position` on the screen, the bottom by default, five seconds after the
+  /// view appears: FLO_DEBUG_HOME_SCROLL=card|pinned|recent|library|settings,
+  /// FLO_DEBUG_SETTINGS_SCROLL=syncPlaylists, FLO_DEBUG_DETAIL_SCROLL=actions,
+  /// FLO_DEBUG_DOWNLOADS_SCROLL=albums.
+  struct DebugScroll: ViewModifier {
+    let variable: String
+    var position: UnitPoint = .bottom
+
     func body(content: Content) -> some View {
       ScrollViewReader { proxy in
         content.task {
-          guard
-            let anchor = ProcessInfo.processInfo.environment["FLO_DEBUG_HOME_SCROLL"]
-              .flatMap(WatchHomeView.Anchor.init)
-          else { return }
+          guard let anchor = ProcessInfo.processInfo.environment[variable] else { return }
           try? await Task.sleep(for: .seconds(5))
-          proxy.scrollTo(anchor, anchor: .bottom)
-          debugLog("home scroll hook: \(anchor)")
+          proxy.scrollTo(anchor, anchor: position)
+          debugLog("scroll hook: \(anchor)")
         }
       }
     }
   }
 #endif
+
+extension View {
+  /// A view the FLO_DEBUG_*_SCROLL hooks scroll to (`DebugScroll`); nothing
+  /// in other builds. Kept beside the hooks, so removing them finds its
+  /// callers.
+  func debugAnchor(_ name: String) -> some View {
+    #if DEBUG
+      id(name)
+    #else
+      self
+    #endif
+  }
+}

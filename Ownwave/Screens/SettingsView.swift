@@ -25,6 +25,8 @@ struct SettingsView: View {
   private var streamOnCellular = UserDefaultsManager.streamOnCellular
   @AppStorage(UserDefaultsKeys.downloadOverCellular)
   private var downloadOverCellular = UserDefaultsManager.downloadOverCellular
+  @AppStorage(UserDefaultsKeys.syncPlaylists)
+  private var syncPlaylists = UserDefaultsManager.syncPlaylists
   @AppStorage(UserDefaultsKeys.enableMaxBitRate) private var wifiBitRate: String?
   @AppStorage(UserDefaultsKeys.cellularBitRate) private var cellularBitRate: String?
   @AppStorage(UserDefaultsKeys.downloadBitRate) private var downloadBitRate: String?
@@ -97,7 +99,22 @@ struct SettingsView: View {
           SettingsRow("Download on cellular") {
             Toggle("Download on cellular", isOn: $downloadOverCellular)
           }
+          SettingsRow("Sync playlists", systemImage: Glyph.playlist) {
+            Toggle("Sync playlists", isOn: $syncPlaylists)
+          }
         }
+        Text(
+          "On: when you open Ownwave, at most once a day, downloaded playlists follow their songs "
+            + "on the server, smart playlists their rules. New songs download first, then songs "
+            + "that left are removed.\n"
+            + "Off: a download stays as it is until you tap Update. A playlist you edit on this "
+            + "\(AppPlatform.deviceName) always updates its download here. Each device keeps its "
+            + "own downloads."
+        )
+        .font(.meta)
+        .foregroundStyle(palette.secondary)
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
 
         caption("Storage")
         storageCard
@@ -128,14 +145,21 @@ struct SettingsView: View {
       .pageMargins()
       .padding(.bottom, 24)
     }
+    #if DEBUG
+      .defaultScrollAnchor(Self.debugScrollAnchor)
+    #endif
     .navigationBarTitleDisplayMode(.inline)
-    // Keep Playing, Why this song, Sync queue and the cellular and download
-    // bitrates are what the watch follows.
+    // Keep Playing, Why this song, Sync queue, the cellular and download
+    // bitrates and playlist sync are what the watch follows.
     .onChange(of: keepPlaying) { WatchLink.shared.updateWatch() }
     .onChange(of: showMixReasons) { WatchLink.shared.updateWatch() }
     .onChange(of: queueSync.isEnabled) { WatchLink.shared.updateWatch() }
     .onChange(of: cellularBitRate) { WatchLink.shared.updateWatch() }
     .onChange(of: downloadBitRate) { WatchLink.shared.updateWatch() }
+    .onChange(of: syncPlaylists) {
+      WatchLink.shared.updateWatch()
+      PlaylistSync.shared.checkIfDue()
+    }
     .onChange(of: downloadOverCellular) {
       DownloadSession.shared.cellularAccessChanged()
       if WatchLink.isSupported { WatchSend.shared.cellularAccessChanged() }
@@ -168,9 +192,11 @@ struct SettingsView: View {
   }
 
   /// What the cache and the downloads take of the room left, the cache
-  /// limit, and the buttons that clear them.
+  /// limit, and the buttons that clear them; above them the warning while
+  /// nothing is saved.
   private var storageCard: some View {
     VStack(spacing: 0) {
+      if StorageWarning.isShown { StorageWarning().padding(.bottom, 14) }
       StorageBar(sizes: storage)
       palette.hairline.frame(height: 1).padding(.top, 14)
       HStack {

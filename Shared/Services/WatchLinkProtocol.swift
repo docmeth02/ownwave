@@ -122,6 +122,9 @@ enum Link {
     var handoff: Bool? = nil
     /// "Sync queue"; nil from a phone before build 51.
     var syncQueue: Bool? = nil
+    /// "Sync playlists", under the name it was first sent with; nil from a
+    /// phone before smart playlists.
+    var syncSmartPlaylists: Bool? = nil
     /// The songs of each album the phone is sending; an album it gave up on
     /// drops out.
     var sending: [String: Int] = [:]

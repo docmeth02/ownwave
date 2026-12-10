@@ -66,6 +66,8 @@ struct CoverRow<Trailing: View>: View {
   let tile: CoverTile
   let title: String
   let subtitle: String
+  /// A glyph before the subtitle, such as a smart playlist's mark.
+  var mark: String? = nil
   /// Nil: two lines without a subtitle, else one.
   var titleLineLimit: Int? = nil
   var tileSize = WatchLayout.thumbnail
@@ -80,9 +82,7 @@ struct CoverRow<Trailing: View>: View {
           // Without a subtitle there is room for a long name.
           .lineLimit(titleLineLimit ?? (subtitle.isEmpty ? 2 : 1))
         if !subtitle.isEmpty {
-          Text(subtitle)
-            .font(.meta)
-            .foregroundStyle(Dusk.secondary)
+          MarkedText(subtitle, mark: mark)
             .lineLimit(1)
         }
       }
@@ -95,15 +95,40 @@ struct CoverRow<Trailing: View>: View {
 
 extension CoverRow where Trailing == EmptyView {
   init(
-    tile: CoverTile, title: String, subtitle: String, titleLineLimit: Int? = nil,
-    tileSize: CGFloat = WatchLayout.thumbnail
+    tile: CoverTile, title: String, subtitle: String, mark: String? = nil,
+    titleLineLimit: Int? = nil, tileSize: CGFloat = WatchLayout.thumbnail
   ) {
     self.init(
-      tile: tile, title: title, subtitle: subtitle, titleLineLimit: titleLineLimit,
+      tile: tile, title: title, subtitle: subtitle, mark: mark, titleLineLimit: titleLineLimit,
       tileSize: tileSize
     ) {
       EmptyView()
     }
+  }
+}
+
+/// A meta line in the muted color, after a small glyph when `mark` names
+/// one: a row's subtitle, a collection's line under its title.
+struct MarkedText: View {
+  let text: String
+  var mark: String?
+
+  init(_ text: String, mark: String? = nil) {
+    self.text = text
+    self.mark = mark
+  }
+
+  var body: some View {
+    HStack(spacing: 3) {
+      if let mark {
+        Image(systemName: mark)
+          .imageScale(.small)
+          .accessibilityHidden(true)
+      }
+      Text(text)
+    }
+    .font(.meta)
+    .foregroundStyle(Dusk.secondary)
   }
 }
 
@@ -202,14 +227,11 @@ struct SectionHeader: View {
 /// Shown on Home and in Settings while Core Data runs in memory only.
 struct StorageWarningRow: View {
   var body: some View {
-    Label(
-      "Storage unavailable: history, downloads and queued scrobbles are not saved until the app restarts.",
-      systemImage: "exclamationmark.triangle"
-    )
-    .font(.meta)
-    .foregroundStyle(Dusk.warningText)
-    .padding(.vertical, 8)
-    .joinedRow(.alone)
+    Label(String.storageUnavailable, systemImage: "exclamationmark.triangle")
+      .font(.meta)
+      .foregroundStyle(Dusk.warningText)
+      .padding(.vertical, 8)
+      .joinedRow(.alone)
   }
 }
 
@@ -235,7 +257,8 @@ struct InfoRow: View {
   }
 }
 
-/// One state vocabulary for rows and headers.
+/// The Live and Offline marks: a station on the player, and over every
+/// screen while the watch is offline.
 struct Badge: View {
   enum Kind {
     case live, offline

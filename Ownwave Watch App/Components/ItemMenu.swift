@@ -130,6 +130,8 @@ struct PlatterRows: View {
     var label: Color = Dusk.text
     /// A chevron says the row opens another screen.
     var opens = false
+    /// A long detail takes a second line rather than shrinking.
+    var wraps = false
     /// Nil for a line that only tells a state.
     var action: (() -> Void)?
   }
@@ -159,7 +161,7 @@ struct PlatterRows: View {
         title: row.title, detail: row.detail, systemImage: row.systemImage, tint: row.tint,
         label: row.label
       )
-      .lineLimit(1)
+      .lineLimit(row.wraps ? 2 : 1)
       .minimumScaleFactor(0.8)
       if row.opens {
         Spacer(minLength: 4)
@@ -333,6 +335,7 @@ extension CollectionDownload {
     switch outcome {
     case .ready: return "Downloading"
     case .unavailable: return .notAvailableOffline
+    case .noSongs: return CollectionDownload.noSongsMessage
     case .downloaded: return "Already on this watch"
     case .accountChanged, .underway: return nil
     }

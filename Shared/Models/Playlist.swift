@@ -7,7 +7,7 @@ import Foundation
 
 struct Playlist: Codable, Identifiable, Hashable, Playable {
   let id: String
-  let name: String
+  var name: String
   let comment: String
   let ownerName: String
   let coverArtId: String?
@@ -17,7 +17,14 @@ struct Playlist: Codable, Identifiable, Hashable, Playable {
   var duration: Double = 0
   /// When it last changed, ISO 8601; empty when unknown.
   var updatedAt = ""
+  /// The rules the server builds it from; nil for a playlist of picked songs.
+  var rules: SmartRules?
+  /// The id of the user it belongs to; empty when unknown.
+  var ownerId = ""
+  /// The server imports it from a file, which can replace rules saved here.
+  var isImported = false
   var isPlaylist: Bool { true }
+  var isSmart: Bool { rules != nil }
   /// The server's cover for it, a mosaic of its albums.
   var artId: String { coverArtId ?? Self.mosaicId(for: id) }
 
@@ -34,21 +41,22 @@ struct Playlist: Codable, Identifiable, Hashable, Playable {
     case songCount
     case duration
     case updatedAt
+    case rules
+    case ownerId
+    case isImported = "sync"
   }
 
   init(
     id: String = "",
     name: String = "",
     comment: String = "",
-    ownerName: String = "",
-    coverArtId: String? = nil,
     songs: [Song] = []
   ) {
     self.id = id
     self.name = name
     self.comment = comment
-    self.ownerName = ownerName
-    self.coverArtId = coverArtId
+    self.ownerName = ""
+    self.coverArtId = nil
     self.songs = songs
   }
 
@@ -64,5 +72,27 @@ struct Playlist: Codable, Identifiable, Hashable, Playable {
     self.songCount = try container.decodeIfPresent(Int.self, forKey: .songCount) ?? 0
     self.duration = try container.decodeIfPresent(Double.self, forKey: .duration) ?? 0
     self.updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    // Rules never fail the list they come in: they are kept as they are.
+    self.rules = (try? container.decodeIfPresent(SmartRules.self, forKey: .rules)) ?? nil
+    self.ownerId = try container.decodeIfPresent(String.self, forKey: .ownerId) ?? ""
+    self.isImported = try container.decodeIfPresent(Bool.self, forKey: .isImported) ?? false
   }
+}
+
+extension Playlist {
+  /// Whether `userId` may rename and delete it; a playlist whose owner is
+  /// unknown belongs to nobody here.
+  func isOwned(by userId: String?) -> Bool {
+    !ownerId.isEmpty && ownerId == userId
+  }
+
+  var isOwned: Bool { isOwned(by: AuthService.shared.signedInUserId) }
+
+  /// Whether its rules can be changed here: its owner's, understood by the
+  /// editor, and not a file's that the server reads again.
+  var hasEditableRules: Bool { isOwned && !isImported && rules?.tree != nil }
+
+  /// Whether its songs can be picked here: its owner's playlist of picked
+  /// songs, not a file's.
+  var hasEditableSongs: Bool { isOwned && !isImported && !isSmart }
 }

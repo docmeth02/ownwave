@@ -19,7 +19,6 @@ enum AppLaunch {
     // knows whether it is on cellular.
     _ = AppPlatform.isOnCellular
     StreamCacheManager.shared.reconcile()
-    LocalFileManager.shared.excludeDownloadsFromBackup()
     // Responses carry credentials, which must not stay in the shared disk cache.
     URLCache.shared.removeAllCachedResponses()
 
@@ -38,6 +37,8 @@ enum AppLaunch {
     _ = RecommendationLog.shared
     // A relaunch for finished downloads delivers them to this session.
     _ = DownloadSession.shared
+    // Finishes the playlist updates a relaunch interrupted.
+    PlaylistSync.shared.start()
 
     #if DEBUG
       SmartPlaybackService.shared.runDebugLaunchActions()

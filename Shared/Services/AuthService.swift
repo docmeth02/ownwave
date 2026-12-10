@@ -87,9 +87,11 @@ class AuthService {
   /// out. Built from the stored login, never from a token, so it survives
   /// token renewals.
   var accountKey: String? {
-    Self.accountKey(
-      serverURL: UserDefaultsManager.serverBaseURL, userId: credentialsLock.withLock { userId })
+    Self.accountKey(serverURL: UserDefaultsManager.serverBaseURL, userId: signedInUserId)
   }
+
+  /// The server's id of the user signed in, as playlists name their owner.
+  var signedInUserId: String? { credentialsLock.withLock { userId } }
 
   /// "host[:port]/path|userId", the server part lowercased and without a
   /// trailing slash; nil without a user or a host.
@@ -189,8 +191,8 @@ class AuthService {
 
     let renewed = UserAuth(
       id: stored.id, username: stored.username, name: stored.name, isAdmin: stored.isAdmin,
-      lastFMApiKey: stored.lastFMApiKey, subsonicSalt: stored.subsonicSalt,
-      subsonicToken: stored.subsonicToken, token: session.token)
+      subsonicSalt: stored.subsonicSalt, subsonicToken: stored.subsonicToken,
+      token: session.token)
     do {
       let jsonData = try JSONEncoder().encode(renewed)
       try KeychainManager.setAuthCreds(newValue: String(decoding: jsonData, as: UTF8.self))
@@ -200,7 +202,8 @@ class AuthService {
       }
       debugLog("navidrome token persisted")
     } catch {
-      debugLog("Error saving renewed token to Keychain: \(error)")
+      // The description only: an encoding error may carry the token.
+      RequestLog.shared.note("login: renewed token not saved: \(error.localizedDescription)")
     }
   }
 

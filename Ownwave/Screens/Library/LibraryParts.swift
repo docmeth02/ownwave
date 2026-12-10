@@ -29,9 +29,15 @@ struct AlbumTile: View {
         CoverArt(albumId: album.id, radius: PageLayout.isWide(contentWidth) ? 12 : 14)
           .aspectRatio(1, contentMode: .fit)
         VStack(alignment: .leading, spacing: 1) {
+          // Two lines tell editions of one album apart in a narrow tile.
+          // Set as English, which breaks between words: a German device
+          // would hyphenate a name by German rules ("AWA-KENS").
           Text(album.name)
             .font(.rowSubtitle.weight(.semibold))
             .foregroundStyle(palette.text)
+            .lineLimit(2)
+            .multilineTextAlignment(.leading)
+            .typesettingLanguage(Locale.Language(identifier: "en"))
           HStack(spacing: 4) {
             Text(subtitle ?? album.albumArtist)
             switch mark {
@@ -49,8 +55,8 @@ struct AlbumTile: View {
           }
           .font(.meta)
           .foregroundStyle(palette.secondary)
+          .lineLimit(1)
         }
-        .lineLimit(1)
       }
       .frame(width: width)
       .contentShape(Rectangle())
@@ -90,7 +96,10 @@ struct AlbumGrid: View {
   var body: some View {
     let isWide = PageLayout.isWide(width)
     LazyVGrid(
-      columns: [GridItem(.adaptive(minimum: Self.minimumTile), spacing: isWide ? 18 : 14)],
+      columns: [
+        GridItem(
+          .adaptive(minimum: Self.minimumTile), spacing: isWide ? 18 : 14, alignment: .top)
+      ],
       spacing: isWide ? 22 : 18
     ) {
       ForEach(albums) { album in
@@ -114,7 +123,8 @@ struct TileShelf<Tiles: View>: View {
     let count = AlbumGrid.smallTiles(in: width)
     LazyVGrid(
       columns: Array(
-        repeating: GridItem(.flexible(), spacing: AlbumGrid.smallTileSpacing), count: count),
+        repeating: GridItem(.flexible(), spacing: AlbumGrid.smallTileSpacing, alignment: .top),
+        count: count),
       alignment: .leading
     ) {
       tiles(count)
@@ -122,29 +132,39 @@ struct TileShelf<Tiles: View>: View {
   }
 }
 
-/// Play and Shuffle for the liked songs, on their heading's row: Home's
-/// Liked and the Library's Songs.
-struct LikedSongsButtons: View {
-  let songs: [Song]
+/// Play and Shuffle for a list of songs, on its heading's row: Home's Liked,
+/// the Library's liked Songs and Taste's boosted ones. Offline they queue
+/// only the songs on this device, which play without the server.
+struct SongsButtons: View {
+  let collection: SongCollection
 
   @EnvironmentObject private var scene: SceneModel
   @Environment(\.palette) private var palette
 
   var body: some View {
     Button {
-      scene.play(SongCollection.liked(songs))
+      start { scene.play($0) }
     } label: {
       Image(systemName: "play.fill")
     }
     .buttonStyle(CircleButtonStyle(size: 32, foreground: palette.accent))
-    .accessibilityLabel("Play Liked Songs")
+    .accessibilityLabel("Play \(collection.name)")
     Button {
-      scene.shuffle(SongCollection.liked(songs))
+      start { scene.shuffle($0) }
     } label: {
       Image(systemName: "shuffle")
     }
     .buttonStyle(CircleButtonStyle(size: 32, foreground: palette.accent))
-    .accessibilityLabel("Shuffle Liked Songs")
+    .accessibilityLabel("Shuffle \(collection.name)")
+  }
+
+  /// Hands `begin` the songs that play now, read at the tap, or says there
+  /// are none.
+  private func start(_ begin: (SongCollection) -> Void) {
+    var playable = collection
+    playable.songs = DownloadStore.playableNow(collection.songs)
+    guard !playable.songs.isEmpty else { return scene.show(.notAvailableOffline) }
+    begin(playable)
   }
 }
 
@@ -162,7 +182,9 @@ struct PlaylistRow<Trailing: View>: View {
         .frame(width: 46, height: 46)
       VStack(alignment: .leading, spacing: 2) {
         Text(playlist.name).font(.rowTitle).foregroundStyle(palette.text)
-        Text(playlist.summary).font(.rowSubtitle).foregroundStyle(palette.secondary)
+        PlaylistLine(text: playlist.markedSummary, isSmart: playlist.isSmart)
+          .font(.rowSubtitle)
+          .foregroundStyle(palette.secondary)
       }
       .lineLimit(1)
       Spacer(minLength: 0)
@@ -170,6 +192,93 @@ struct PlaylistRow<Trailing: View>: View {
     }
     .padding(.vertical, 8)
     .contentShape(Rectangle())
+  }
+}
+
+/// A line about a playlist. A smart playlist's starts with "Smart", which
+/// shows in the accent after the mark.
+struct PlaylistLine: View {
+  let text: String
+  let isSmart: Bool
+
+  @Environment(\.palette) private var palette
+
+  private static let smart = "Smart"
+
+  var body: some View {
+    if isSmart, text.hasPrefix(Self.smart) {
+      HStack(spacing: 5) {
+        Image(systemName: Glyph.smartPlaylist)
+          .foregroundStyle(palette.accent)
+          .accessibilityHidden(true)
+        Text(
+          "\(Text(Self.smart).foregroundStyle(palette.accent))\(text.dropFirst(Self.smart.count))")
+      }
+    } else {
+      Text(text)
+    }
+  }
+}
+
+/// The first row of the playlists: asks which kind the new playlist is,
+/// which needs the server.
+struct NewPlaylistRow: View {
+  @ObservedObject private var connectivity = ConnectivityMonitor.shared
+
+  var body: some View {
+    Menu {
+      NewPlaylistButtons()
+    } label: {
+      NewItemLabel(title: "New Playlist", subtitle: "Pick the songs, or let rules pick them")
+    }
+    .buttonStyle(.plain)
+    .disabled(!connectivity.canReachServer)
+    .opacity(connectivity.canReachServer ? 1 : 0.45)
+  }
+}
+
+/// The kinds a new playlist can be, as the Library's New Playlist row and
+/// the question after the sidebar's action offer them; each opens its
+/// editor, or says that it needs the server.
+struct NewPlaylistButtons: View {
+  @EnvironmentObject private var scene: SceneModel
+
+  var body: some View {
+    Button("Playlist", systemImage: Glyph.playlist) { scene.newPlaylist() }
+    Button("Smart Playlist", systemImage: Glyph.smartPlaylist) { scene.newSmartPlaylist() }
+  }
+}
+
+/// A row that starts something new: a plus tile and the title in the
+/// accent, with a line under it or something at its end.
+struct NewItemLabel<Trailing: View>: View {
+  let title: String
+  var subtitle: String?
+  @ViewBuilder var trailing: Trailing
+
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    HStack(spacing: 12) {
+      GlyphTile(systemImage: "plus", radius: 7).frame(width: 46, height: 46)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.rowTitle).foregroundStyle(palette.accent)
+        if let subtitle {
+          Text(subtitle).font(.rowSubtitle).foregroundStyle(palette.secondary)
+        }
+      }
+      .lineLimit(1)
+      Spacer(minLength: 0)
+      trailing
+    }
+    .padding(.vertical, 8)
+    .contentShape(Rectangle())
+  }
+}
+
+extension NewItemLabel where Trailing == EmptyView {
+  init(title: String, subtitle: String? = nil) {
+    self.init(title: title, subtitle: subtitle) { EmptyView() }
   }
 }
 

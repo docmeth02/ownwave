@@ -47,6 +47,7 @@ struct HomeView: View {
       VStack(spacing: 26) {
         // The sidebar beside the page shows the wordmark and opens Settings.
         if barPlacement != .sidebar { header }
+        if StorageWarning.isShown { StorageWarning() }
         if isWide { cards } else { playCard }
         pinnedSection
         recentSection
@@ -72,6 +73,8 @@ struct HomeView: View {
     ) {
       albumViewModel.fetch(.starredSongs, maxAge: ListState.reloadAfter)
       guard let lists = await albumViewModel.loadHomeLists() else { return }
+      // A newer run took over while the lists were read; it may have newer ones.
+      guard !Task.isCancelled else { return }
       (albums, artists, playlists) = lists
       if isWide || !pins.pinned(.radio).isEmpty, ConnectivityMonitor.shared.canReachServer {
         radios.fetchAllRadios()
@@ -308,7 +311,7 @@ struct HomeView: View {
       VStack(spacing: 12) {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
           SectionTitle("Liked")
-          LikedSongsButtons(songs: songs)
+          SongsButtons(collection: .liked(songs))
           Button("See all") { openLibrary(.liked) }
             .seeAllStyle()
             .padding(.leading, 4)
@@ -539,6 +542,12 @@ private struct PinLink: View {
   private var row: some View {
     HStack(spacing: 10) {
       art
+      if case .playlist(let playlist) = target, playlist.isSmart {
+        Image(systemName: Glyph.smartPlaylist)
+          .font(.rowSubtitle.weight(.semibold))
+          .foregroundStyle(palette.accent)
+          .accessibilityLabel("Smart")
+      }
       Text(target.title)
         .font(.rowSubtitle.weight(.semibold))
         .foregroundStyle(palette.text)
@@ -552,8 +561,8 @@ private struct PinLink: View {
     .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
   }
 
-  /// Covers fill the row's height at its rounded left edge; glyphs sit
-  /// inset.
+  /// Covers fill the row's height at its rounded left edge; glyphs and
+  /// artist pictures sit inset.
   @ViewBuilder private var art: some View {
     switch target {
     case .album(let album):
@@ -561,14 +570,14 @@ private struct PinLink: View {
     case .playlist(let playlist):
       CoverArt(albumId: playlist.id, artId: playlist.artId, radius: 0)
         .frame(width: height, height: height)
-    case .artist: glyph(.artist)
-    case .radio: glyph(.radio)
+    case .artist(let artist): inset(ArtistArt(artist: artist))
+    case .radio: inset(GlyphTile.radio)
     case .song: EmptyView()
     }
   }
 
-  private func glyph(_ tile: GlyphTile) -> some View {
-    tile.frame(width: 40, height: 40).padding(.leading, 8)
+  private func inset(_ art: some View) -> some View {
+    art.frame(width: 40, height: 40).padding(.leading, 8)
   }
 }
 
@@ -608,9 +617,15 @@ private struct ShelfTile: View {
         Text(target.title)
           .font(.rowSubtitle.weight(.semibold))
           .foregroundStyle(palette.text)
-        Text(subtitle)
-          .font(.meta)
-          .foregroundStyle(palette.secondary)
+        Group {
+          if case .playlist(let playlist) = target {
+            PlaylistLine(text: playlist.markedSummary, isSmart: playlist.isSmart)
+          } else {
+            Text("Internet radio")
+          }
+        }
+        .font(.meta)
+        .foregroundStyle(palette.secondary)
       }
       .lineLimit(1)
     }
@@ -623,10 +638,5 @@ private struct ShelfTile: View {
       CoverArt(albumId: playlist.id, artId: playlist.artId, radius: Self.radius)
     default: GlyphTile(systemImage: Glyph.radio, radius: Self.radius)
     }
-  }
-
-  private var subtitle: String {
-    if case .playlist(let playlist) = target { return playlist.summary }
-    return "Internet radio"
   }
 }

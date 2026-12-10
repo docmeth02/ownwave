@@ -14,6 +14,8 @@ enum CollectionDownload {
     case ready
     /// No songs: the server is away and none are known.
     case unavailable
+    /// The server lists it without songs, and none are here.
+    case noSongs
     /// Every song is on the device already.
     case downloaded
     /// A logout or another login meanwhile: the songs are the previous
@@ -24,12 +26,17 @@ enum CollectionDownload {
     case underway
   }
 
+  /// What `.noSongs` tells the user on either device.
+  static let noSongsMessage = "No songs to download"
+
   /// Downloads the album; `underway` tells, once its songs are known,
   /// whether it is on its way already.
   @MainActor static func start(
     _ album: Album, underway: (String) -> Bool = { _ in false }
   ) async -> Outcome {
-    await start(album, underway: underway) {
+    let cover =
+      album.isPlaylist ? Playlist.mosaicId(for: album.id) : Album.coverArtId(for: album.id)
+    return await start(album, cover: cover, underway: underway) {
       DownloadSession.shared.enqueue($0, complete: $1)
     }
   }
@@ -38,24 +45,57 @@ enum CollectionDownload {
   @MainActor static func start(
     _ playlist: Playlist, underway: (String) -> Bool = { _ in false }
   ) async -> Outcome {
-    await start(Album(from: playlist), underway: underway) { album, complete in
+    // A downloaded playlist with songs here is brought to the songs it has
+    // now, which also takes out those that left. Not when it has none now:
+    // a Download or Try again is no wish to lose the download, as its Update
+    // is. Rows without their record are no download the update would follow.
+    if DownloadStore.hasRecord(collectionId: playlist.id),
+      !DownloadStore.downloadedMediaFileIds(collectionId: playlist.id).isEmpty
+    {
+      switch await PlaylistSync.shared.update(playlist, by: .download) {
+      case .started, .kept: return .ready
+      case .updated, .upToDate: return .downloaded
+      case .empty:
+        // Nothing is wanted now: a song that failed has nothing to retry.
+        DownloadSession.shared.cancel(collectionId: playlist.id)
+        return .downloaded
+      case .superseded: return .underway
+      // Without the server's list nothing is removed, and the songs that
+      // failed here are started again below.
+      case .unavailable, .notSaved: break
+      }
+    }
+    let outcome = await start(Album(from: playlist), cover: playlist.artId, underway: underway) {
+      album, complete in
       var playlist = playlist
       playlist.songs = album.songs
       DownloadSession.shared.enqueue(playlist, complete: complete)
     }
+    // A playlist downloaded here is one the daily sync follows.
+    if outcome == .ready || outcome == .downloaded {
+      PlaylistSync.shared.enrol(playlist.id)
+    }
+    return outcome
   }
 
   /// The collections whose songs are being asked.
   @MainActor private static var preparing: Set<String> = []
 
   /// `enqueue` takes the album and whether its songs are the server's whole
-  /// list of it.
+  /// list of it; `cover` is the art id its enqueue fetches the cover with.
   @MainActor private static func start(
-    _ album: Album, underway: (String) -> Bool, enqueue: (Album, Bool) -> Void
+    _ album: Album, cover: String, underway: (String) -> Bool,
+    enqueue: (Album, Bool) -> Void
   ) async -> Outcome {
     guard preparing.insert(album.id).inserted else { return .underway }
     defer { preparing.remove(album.id) }
     let (outcome, prepared, complete) = await prepare(album)
+    // Every song is here but the record is missing (left by an older build,
+    // or a save that failed): Downloads and the sync know a collection by it.
+    if outcome == .downloaded, !DownloadStore.hasRecord(collectionId: album.id) {
+      DownloadStore.saveAlbum(prepared)
+      DownloadSession.downloadCover(artId: cover, as: album.id)
+    }
     switch outcome {
     case .ready:
       guard !underway(album.id) else { return .underway }
@@ -71,6 +111,9 @@ enum CollectionDownload {
         enqueue(album, false)
         return .ready
       }
+    case .noSongs:
+      // Nothing is listed: a song that failed has nothing to retry.
+      DownloadSession.shared.cancel(collectionId: album.id)
     case .accountChanged, .underway: break
     }
     return outcome
@@ -84,14 +127,21 @@ enum CollectionDownload {
   ) async -> (outcome: Outcome, album: Album, complete: Bool) {
     let account = AuthService.shared.accountKey
     var album = album
-    let listed = await serverSongs(of: album)
+    let answer = await serverSongs(of: album)
+    // An empty answer keeps what is known of an album, which may be gone
+    // there. A playlist that answers without songs has none.
+    let listed = answer.flatMap { $0.isEmpty && !album.isPlaylist ? nil : $0 }
     album.songs = listed ?? album.songs
     let complete = listed != nil
     guard AuthService.shared.accountKey == account else {
       return (.accountChanged, album, complete)
     }
-    guard !album.songs.isEmpty else { return (.unavailable, album, complete) }
-    let here = DownloadStore.downloadedMediaFileIds(collectionId: album.id)
+    guard !album.songs.isEmpty else {
+      return (answer == nil ? .unavailable : .noSongs, album, complete)
+    }
+    // A song is here only with its file: a row whose file is gone, as after
+    // a restore that left the downloads out, downloads again.
+    let here = DownloadStore.storedMediaFileIds(collectionId: album.id)
     guard album.songs.contains(where: { !here.contains($0.playbackID) }) else {
       return (.downloaded, album, complete)
     }
@@ -103,16 +153,15 @@ enum CollectionDownload {
   /// asks for the playlist's. Without the server, the songs known. Also what
   /// a send to the watch takes.
   static func songs(of album: Album) async -> [Song] {
-    await serverSongs(of: album) ?? album.songs
+    let answer = await serverSongs(of: album)
+    return answer.flatMap { $0.isEmpty ? nil : $0 } ?? album.songs
   }
 
-  /// The server's list of the album's songs; nil without the server, when
-  /// the request failed and for an empty answer (the album gone from the
-  /// server), which keeps what is known.
+  /// The server's list of the album's songs; nil without the server and
+  /// when the request failed.
   private static func serverSongs(of album: Album) async -> [Song]? {
     guard ConnectivityMonitor.shared.canReachServer else { return nil }
     let request = album.isPlaylist ? LibraryAPI.getSongsByPlaylist : LibraryAPI.getSongFromAlbum
-    guard let songs = try? await request(album.id), !songs.isEmpty else { return nil }
-    return songs
+    return try? await request(album.id)
   }
 }

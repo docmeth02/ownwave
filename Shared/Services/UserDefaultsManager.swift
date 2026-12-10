@@ -9,9 +9,10 @@ enum UserDefaultsManager {
   private static let sharedDefaults =
     UserDefaults(suiteName: "de.m2-entertainment.ownwave.settings") ?? UserDefaults.standard
 
+  /// Removes the key from the suite it is kept in: the server URL from the
+  /// settings suite, everything else from the standard one.
   static func removeObject(key: String) {
-    UserDefaults.standard.removeObject(forKey: key)
-    sharedDefaults.removeObject(forKey: key)
+    (key == UserDefaultsKeys.serverURL ? sharedDefaults : .standard).removeObject(forKey: key)
   }
 
   static var serverBaseURL: String {
@@ -184,6 +185,14 @@ enum UserDefaultsManager {
   static var syncQueue: Bool {
     get { UserDefaults.standard.bool(forKey: UserDefaultsKeys.syncQueue) }
     set { UserDefaults.standard.set(newValue, forKey: UserDefaultsKeys.syncQueue) }
+  }
+
+  /// Whether downloaded playlists follow the server's lists by themselves
+  /// (`PlaylistSync`). Off by default: a download then stays as it is until
+  /// its Update or a change made on this device.
+  static var syncPlaylists: Bool {
+    get { UserDefaults.standard.bool(forKey: UserDefaultsKeys.syncPlaylists) }
+    set { UserDefaults.standard.set(newValue, forKey: UserDefaultsKeys.syncPlaylists) }
   }
 
   /// The `changed` stamp of the saved queue each account last took over or

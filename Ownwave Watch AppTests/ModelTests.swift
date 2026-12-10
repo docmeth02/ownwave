@@ -55,7 +55,7 @@ final class ModelTests: XCTestCase {
   }
 
   /// A playlist keeps the server's order, a song it holds twice and its
-  /// downloads in place; a download it no longer holds goes last.
+  /// downloads in place; a download it no longer holds is not shown.
   func testPlaylistSongsKeepTheServerOrder() {
     let local = [
       Song.fixture("pl:p:m2", mediaFileId: "m2"), Song.fixture("pl:p:m9", mediaFileId: "m9"),
@@ -66,7 +66,7 @@ final class ModelTests: XCTestCase {
     ]
     XCTAssertEqual(
       AlbumViewModel.mergePlaylistSongs(local: local, remote: remote).map(\.id),
-      ["m1", "pl:p:m2", "m2", "pl:p:m9"])
+      ["m1", "pl:p:m2", "m2"])
   }
 
   /// Off first, then rising to the most the device has room for, with the
@@ -142,5 +142,25 @@ final class ModelTests: XCTestCase {
     XCTAssertTrue(old.isAlbumArtist)
     XCTAssertNotEqual(old, credit)
     XCTAssertEqual(old.hashValue, credit.hashValue)
+  }
+
+  /// A stored login reads with or without the fields nothing uses, and is
+  /// stored with what earlier builds need to read it.
+  func testStoredLoginKeepsWhatEarlierBuildsRead() throws {
+    let stored = try JSONDecoder().decode(
+      UserAuth.self,
+      from: Data(
+        #"{"id":"u1","name":"Me","username":"me","isAdmin":true,"lastFMApiKey":"k","#
+          .appending(#""subsonicSalt":"s","subsonicToken":"t","token":"j"}"#).utf8))
+    XCTAssertEqual(stored.token, "j")
+    let written = try JSONSerialization.jsonObject(with: JSONEncoder().encode(stored))
+    XCTAssertEqual((written as? [String: Any])?["isAdmin"] as? Bool, true)
+
+    let answer = try JSONDecoder().decode(
+      UserAuth.self,
+      from: Data(
+        #"{"id":"u1","name":"Me","username":"me","subsonicSalt":"s","subsonicToken":"t"}"#.utf8))
+    XCTAssertFalse(answer.isAdmin)
+    XCTAssertEqual(answer.token, "")
   }
 }

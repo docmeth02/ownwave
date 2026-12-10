@@ -74,6 +74,9 @@ final class DownloadSession: NSObject, ObservableObject {
   /// Sent when downloaded collections were deleted, which changes what the
   /// device holds as much as a finished song does.
   let downloadsRemoved = PassthroughSubject<Void, Never>()
+  /// Sent with a playlist's id when songs that left it were removed from its
+  /// download, which stays (`PlaylistSync`).
+  let songsRemoved = PassthroughSubject<String, Never>()
 
   private lazy var session = URLSession.background(
     identifier: "\(Bundle.main.bundleIdentifier ?? "flo").downloads", delegate: self)
@@ -187,7 +190,16 @@ final class DownloadSession: NSObject, ObservableObject {
       let artId = album.isPlaylist ? Playlist.mosaicId(for: id) : Album.coverArtId(for: id)
       Self.downloadCover(artId: artId, as: id)
     }
+    setOrder(of: album, complete: complete)
     queueSongs(of: album, complete: complete)
+  }
+
+  /// A playlist's songs are each saved at their place; where one plays
+  /// again is kept from the start, when the list is the server's whole one.
+  private func setOrder(of album: Album, complete: Bool) {
+    guard album.isPlaylist, complete else { return }
+    DownloadStore.setPlaylistPositions(
+      playlistId: album.id, order: album.songs.map(\.playbackID))
   }
 
   /// Downloads a playlist with its own cover, which Downloads shows, and the
@@ -196,6 +208,7 @@ final class DownloadSession: NSObject, ObservableObject {
     let id = playlist.id
     let album = Album(from: playlist)
     DownloadStore.saveAlbum(album)
+    setOrder(of: album, complete: complete)
     Self.downloadCover(artId: playlist.artId, as: id)
 
     // Once per album and one at a time, so they neither time out queued
@@ -212,7 +225,7 @@ final class DownloadSession: NSObject, ObservableObject {
     queueSongs(of: album, complete: complete)
   }
 
-  private static func downloadCover(artId: String, as id: String) {
+  static func downloadCover(artId: String, as id: String) {
     Task {
       do {
         try await LibraryAPI.downloadCover(artId: artId, as: id)
@@ -237,7 +250,9 @@ final class DownloadSession: NSObject, ObservableObject {
       loadJobs()
       jobsKnown = true
     }
-    let downloaded = DownloadStore.downloadedMediaFileIds(collectionId: collection.id)
+    // A row whose file is gone is downloaded again; its record then takes
+    // the new file.
+    let downloaded = DownloadStore.storedMediaFileIds(collectionId: collection.id)
     let wanted = DownloadJob.jobs(
       for: collection, isPlaylist: collection.isPlaylist,
       kbps: Int(UserDefaultsManager.downloadBitRate) ?? 0, downloaded: downloaded)
@@ -267,16 +282,20 @@ final class DownloadSession: NSObject, ObservableObject {
     for job in jobs where job.collectionId == collection.id { submit(job) }
   }
 
-  /// Drops the collection's jobs; a file arriving for one is discarded.
-  func cancel(collectionId: String) {
-    let ids = jobs.filter { $0.collectionId == collectionId }.map(\.id)
+  /// Drops the collection's jobs, but for the songs in `keeping` (media
+  /// ids); a file arriving for a dropped one is discarded. A playlist's
+  /// update keeps the songs it still lists, so one that left never arrives.
+  func cancel(collectionId: String, keeping: Set<String> = []) {
+    let ids = jobs.filter { $0.collectionId == collectionId && !keeping.contains($0.mediaFileId) }
+      .map(\.id)
     guard !ids.isEmpty else { return }
     for id in ids {
       tasks.removeValue(forKey: id)?.cancel()
       retries.removeValue(forKey: id)?.cancel()
     }
-    jobs.removeAll { $0.collectionId == collectionId }
-    batches[collectionId] = nil
+    jobs.removeAll { ids.contains($0.id) }
+    batches[collectionId]?.subtract(ids)
+    if batches[collectionId]?.isEmpty == true { batches[collectionId] = nil }
     store.save(jobs)
   }
 
