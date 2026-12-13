@@ -30,54 +30,6 @@ enum UserDefaultsManager {
     return url
   }
 
-  static var queueActiveIdx: Int {
-    get {
-      return UserDefaults.standard.integer(forKey: UserDefaultsKeys.queueActiveIdx)
-    }
-    set {
-      UserDefaults.standard.set(newValue, forKey: UserDefaultsKeys.queueActiveIdx)
-    }
-  }
-
-  static var nowPlayingProgress: Double {
-    get {
-      return UserDefaults.standard.double(forKey: UserDefaultsKeys.nowPlayingProgress)
-    }
-    set {
-      UserDefaults.standard.set(newValue, forKey: UserDefaultsKeys.nowPlayingProgress)
-    }
-  }
-
-  /// Listening time of the current song so far, kept across a relaunch.
-  static var nowPlayingListened: Double {
-    get {
-      return UserDefaults.standard.double(forKey: UserDefaultsKeys.nowPlayingListened)
-    }
-    set {
-      UserDefaults.standard.set(newValue, forKey: UserDefaultsKeys.nowPlayingListened)
-    }
-  }
-
-  /// Whether the current song already counted as a play.
-  static var nowPlayingQualified: Bool {
-    get {
-      return UserDefaults.standard.bool(forKey: UserDefaultsKeys.nowPlayingQualified)
-    }
-    set {
-      UserDefaults.standard.set(newValue, forKey: UserDefaultsKeys.nowPlayingQualified)
-    }
-  }
-
-  static var playbackMode: String {
-    get {
-      return UserDefaults.standard.string(forKey: UserDefaultsKeys.playbackMode)
-        ?? PlaybackMode.defaultPlayback
-    }
-    set {
-      UserDefaults.standard.set(newValue, forKey: UserDefaultsKeys.playbackMode)
-    }
-  }
-
   static var maxBitRate: String {
     get {
       TranscodingSettings.offeredBitRate(
@@ -163,14 +115,6 @@ enum UserDefaultsManager {
     }
   }
 
-  /// The account a session ended for without dropping its queued plays and
-  /// pending edits (its password changed on the server); they wait for it to
-  /// sign in again and go when another account does.
-  static var pendingWorkAccount: String? {
-    get { UserDefaults.standard.string(forKey: UserDefaultsKeys.pendingWorkAccount) }
-    set { UserDefaults.standard.set(newValue, forKey: UserDefaultsKeys.pendingWorkAccount) }
-  }
-
   /// A cellular download setting changed while the downloads could not be
   /// restarted; kept so a relaunch in between still restarts them.
   static var downloadsRestartOnActivation: Bool {
@@ -205,6 +149,19 @@ enum UserDefaultsManager {
     set { UserDefaults.standard.set(newValue, forKey: UserDefaultsKeys.handledQueueChanges) }
   }
 
+  /// Whether songs play at the level their ReplayGain tag gives (`Loudness`).
+  /// Off by default.
+  static var normalizeVolume: Bool {
+    get { UserDefaults.standard.normalizeVolume }
+    set { UserDefaults.standard.set(newValue, forKey: UserDefaultsKeys.normalizeVolume) }
+  }
+
+  /// "Volume boost": one of `Loudness.boosts`, in dB. Off by default.
+  static var volumeBoost: Int {
+    get { UserDefaults.standard.volumeBoost }
+    set { UserDefaults.standard.set(newValue, forKey: UserDefaultsKeys.volumeBoost) }
+  }
+
   /// How far smart mixes reach past the favourites (Taste's Mix variety).
   static var mixVariety: MixRanker.Variety {
     get {
@@ -213,4 +170,27 @@ enum UserDefaultsManager {
     }
     set { UserDefaults.standard.set(newValue.rawValue, forKey: UserDefaultsKeys.mixVariety) }
   }
+}
+
+extension UserDefaults {
+  /// "Normalize volume" and "Volume boost" under their keys, as properties
+  /// the player can observe: the Settings screens and the watch link write
+  /// the keys themselves.
+  @objc dynamic var normalizeVolume: Bool { bool(forKey: UserDefaultsKeys.normalizeVolume) }
+  @objc dynamic var volumeBoost: Int { integer(forKey: UserDefaultsKeys.volumeBoost) }
+
+  // The other settings the iPhone shares with the watch, each named as its
+  // key so the iPhone's link can observe a write: the values are read
+  // through `UserDefaultsManager`, which knows their defaults.
+  @objc dynamic var shareWatchSettings: Any? { object(forKey: UserDefaultsKeys.shareWatchSettings) }
+  @objc dynamic var cellularBitRate: Any? { object(forKey: UserDefaultsKeys.cellularBitRate) }
+  @objc dynamic var downloadBitRate: Any? { object(forKey: UserDefaultsKeys.downloadBitRate) }
+  @objc dynamic var keepPlaying: Any? { object(forKey: UserDefaultsKeys.keepPlaying) }
+  @objc dynamic var downloadOverCellular: Any? {
+    object(forKey: UserDefaultsKeys.downloadOverCellular)
+  }
+  @objc dynamic var mixVariety: Any? { object(forKey: UserDefaultsKeys.mixVariety) }
+  @objc dynamic var showMixReasons: Any? { object(forKey: UserDefaultsKeys.showMixReasons) }
+  @objc dynamic var syncQueue: Any? { object(forKey: UserDefaultsKeys.syncQueue) }
+  @objc dynamic var syncSmartPlaylists: Any? { object(forKey: UserDefaultsKeys.syncPlaylists) }
 }

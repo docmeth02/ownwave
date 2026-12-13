@@ -21,6 +21,10 @@ struct SettingsView: View {
   private var keepPlaying = UserDefaultsManager.keepPlaying
   @AppStorage(UserDefaultsKeys.showMixReasons)
   private var showMixReasons = UserDefaultsManager.showMixReasons
+  @AppStorage(UserDefaultsKeys.normalizeVolume)
+  private var normalizeVolume = UserDefaultsManager.normalizeVolume
+  @AppStorage(UserDefaultsKeys.volumeBoost)
+  private var volumeBoost = UserDefaultsManager.volumeBoost
   @AppStorage(UserDefaultsKeys.streamOnCellular)
   private var streamOnCellular = UserDefaultsManager.streamOnCellular
   @AppStorage(UserDefaultsKeys.downloadOverCellular)
@@ -48,6 +52,7 @@ struct SettingsView: View {
   private static let limitsWithOriginal: [(value: String, label: String)] =
     [TranscodingSettings.sourceBitRate].map { ($0, TranscodingSettings.label($0)) } + limits
   private static let cacheLimits = StreamCacheManager.cacheLimits.map { (Int($0.bytes), $0.label) }
+  private static let boosts = Loudness.boosts.map { ($0, Loudness.label(boost: $0)) }
 
   var body: some View {
     ScrollView {
@@ -67,12 +72,21 @@ struct SettingsView: View {
           SettingsRow("Why this song", systemImage: "questionmark.circle") {
             Toggle("Why this song", isOn: $showMixReasons)
           }
+          SettingsRow("Normalize volume", systemImage: "speaker.wave.2") {
+            Toggle("Normalize volume", isOn: $normalizeVolume)
+          }
+          SettingsRow("Volume boost") {
+            picker("Volume boost", Self.boosts, $volumeBoost)
+          }
+          .disabled(!normalizeVolume)
           SettingsRow("Sync queue", systemImage: "arrow.triangle.2.circlepath") {
             Toggle("Sync queue", isOn: $queueSync.isEnabled)
           }
         }
         Text(
           "A Smart Mix continues when the queue ends. Show the reason in Now Playing and Up Next. "
+            + "Play songs equally loud, from the ReplayGain tags of your files. Volume boost "
+            + "raises that level; a song quieter than it plays as it is. "
             + "Save your queue on the server so your other device can continue it."
         )
         .font(.meta)
@@ -82,22 +96,28 @@ struct SettingsView: View {
 
         caption("Quality")
         SettingsGroup {
-          SettingsRow("Streaming on Wi-Fi", systemImage: "wifi") {
-            picker("Streaming on Wi-Fi", Self.limitsWithOriginal, offered($wifiBitRate))
+          // A Mac is never on cellular, so its one limit is the Wi-Fi one.
+          let streaming = AppPlatform.isMac ? "Streaming" : "Streaming on Wi-Fi"
+          SettingsRow(streaming, systemImage: AppPlatform.isMac ? "network" : "wifi") {
+            picker(streaming, Self.limitsWithOriginal, offered($wifiBitRate))
           }
-          SettingsRow("Stream on cellular", systemImage: "cellularbars") {
-            Toggle("Stream on cellular", isOn: $streamOnCellular)
+          if !AppPlatform.isMac {
+            SettingsRow("Stream on cellular", systemImage: "cellularbars") {
+              Toggle("Stream on cellular", isOn: $streamOnCellular)
+            }
+            SettingsRow("Cellular bitrate") {
+              picker("Cellular bitrate", Self.limits, offered($cellularBitRate))
+            }
+            .disabled(!streamOnCellular)
           }
-          SettingsRow("Cellular bitrate") {
-            picker("Cellular bitrate", Self.limits, offered($cellularBitRate))
-          }
-          .disabled(!streamOnCellular)
           // Original as on the watch: the device has room for lossless files.
           SettingsRow("Downloads", systemImage: "arrow.down.circle") {
             picker("Downloads", Self.limitsWithOriginal, offered($downloadBitRate))
           }
-          SettingsRow("Download on cellular") {
-            Toggle("Download on cellular", isOn: $downloadOverCellular)
+          if !AppPlatform.isMac {
+            SettingsRow("Download on cellular") {
+              Toggle("Download on cellular", isOn: $downloadOverCellular)
+            }
           }
           SettingsRow("Sync playlists", systemImage: Glyph.playlist) {
             Toggle("Sync playlists", isOn: $syncPlaylists)
@@ -149,21 +169,10 @@ struct SettingsView: View {
       .defaultScrollAnchor(Self.debugScrollAnchor)
     #endif
     .navigationBarTitleDisplayMode(.inline)
-    // Keep Playing, Why this song, Sync queue, the cellular and download
-    // bitrates and playlist sync are what the watch follows.
-    .onChange(of: keepPlaying) { WatchLink.shared.updateWatch() }
-    .onChange(of: showMixReasons) { WatchLink.shared.updateWatch() }
-    .onChange(of: queueSync.isEnabled) { WatchLink.shared.updateWatch() }
-    .onChange(of: cellularBitRate) { WatchLink.shared.updateWatch() }
-    .onChange(of: downloadBitRate) { WatchLink.shared.updateWatch() }
-    .onChange(of: syncPlaylists) {
-      WatchLink.shared.updateWatch()
-      PlaylistSync.shared.checkIfDue()
-    }
+    .onChange(of: syncPlaylists) { PlaylistSync.shared.checkIfDue() }
     .onChange(of: downloadOverCellular) {
       DownloadSession.shared.cellularAccessChanged()
       if WatchLink.isSupported { WatchSend.shared.cellularAccessChanged() }
-      WatchLink.shared.updateWatch()
     }
     .onChange(of: cacheLimit) {
       StreamCacheManager.shared.setLimit(Int64(cacheLimit))

@@ -11,6 +11,9 @@ struct ArtistView: View {
   @EnvironmentObject private var scene: SceneModel
   @EnvironmentObject private var player: PlayerViewModel
   @EnvironmentObject private var albumViewModel: AlbumViewModel
+  // Redraw the top songs' marks when one is liked or rated from its menu.
+  @ObservedObject private var stars = StarStore.shared
+  @ObservedObject private var ratings = RatingStore.shared
   @Environment(\.palette) private var palette
   @Environment(\.contentWidth) private var width
 
@@ -137,8 +140,7 @@ struct ArtistView: View {
 
   private var topSongsSection: some View {
     VStack(spacing: 10) {
-      HStack(alignment: .firstTextBaseline) {
-        SectionTitle("Top Songs")
+      SectionTitle("Top Songs") {
         // Fewer than asked for are all there are.
         if topSongs.count >= Self.topSongCount {
           NavigationLink("See all", value: Route.topSongs(artist))
@@ -147,8 +149,8 @@ struct ArtistView: View {
         }
       }
       Platter(flows: true) {
-        ForEach(Array(topSongs.enumerated()), id: \.element.id) { index, _ in
-          TopSongRow(artist: artist, songs: topSongs, index: index)
+        ForEach(Array(topSongs.enumerated()), id: \.element.id) { index, song in
+          TopSongRow(artist: artist, songs: topSongs, index: index, marks: player.marks(of: song))
         }
       }
     }
@@ -176,6 +178,10 @@ struct TopSongsView: View {
   let artist: Artist
 
   @EnvironmentObject private var scene: SceneModel
+  @EnvironmentObject private var player: PlayerViewModel
+  // Redraw the songs' marks when one is liked or rated from its menu.
+  @ObservedObject private var stars = StarStore.shared
+  @ObservedObject private var ratings = RatingStore.shared
   @State private var songs: [Song] = []
   // Loading from its first frame: the songs are asked for as it appears.
   @State private var state = ListState(isLoading: true)
@@ -200,23 +206,17 @@ struct TopSongsView: View {
           }
           // Ranked, so a wide column reads them row by row.
           LazyPlatter(count: songs.count) {
-            ForEach(Array(songs.enumerated()), id: \.element.id) { index, _ in
-              TopSongRow(artist: artist, songs: songs, index: index).platterRow(index)
+            ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+              TopSongRow(artist: artist, songs: songs, index: index, marks: player.marks(of: song))
+                .platterRow(index)
             }
           }
         } else {
-          Group {
-            if state.isLoading {
-              StateView(kind: .loading)
-            } else if state.failed {
-              StateView(
-                kind: .error("The server could not be reached.", retry: { Task { await load() } })
-              )
-            } else {
-              StateView(
-                kind: .empty("The server knows no top songs of this artist."),
-                systemImage: Glyph.playlist)
-            }
+          StateView(
+            state: state, empty: "The server knows no top songs of this artist.",
+            systemImage: Glyph.playlist
+          ) {
+            Task { await load() }
           }
           .pagePlaceholder()
         }
@@ -247,57 +247,19 @@ private struct TopSongRow: View {
   let artist: Artist
   let songs: [Song]
   let index: Int
+  let marks: [SongMark]
 
   @EnvironmentObject private var scene: SceneModel
 
   var body: some View {
     let song = songs[index]
     let menu = MenuTarget.song(song, context: artist.name, isFromPlaylist: false)
-    SongRow(song: song, menu: menu, subtitle: song.albumName, artSize: 40) {
+    SongRow(song: song, menu: menu, marks: marks, subtitle: song.albumName, artSize: 40) {
       scene.play(
         SongCollection.artist(id: artist.id, name: artist.name, songs: songs), startingAt: index)
     } trailing: {
       ItemMenuButton(target: menu)
     }
-  }
-}
-
-/// Play and Shuffle as an album's screen draws them: Play filled, Shuffle
-/// round, or in a wide column named and as wide as a header column, with
-/// what follows them on the row.
-private struct PlayShuffle<Trailing: View>: View {
-  var tint: Color?
-  let play: () -> Void
-  let shuffle: () -> Void
-  /// Takes the buttons' height.
-  @ViewBuilder var trailing: (CGFloat) -> Trailing
-
-  @Environment(\.contentWidth) private var width
-
-  var body: some View {
-    let isWide = PageLayout.isWide(width)
-    let size: CGFloat = isWide ? 44 : 50
-    HStack(spacing: 10) {
-      Button(action: play) { Label("Play", systemImage: "play.fill") }
-        .buttonStyle(FillButtonStyle(tint: tint, height: size))
-      if isWide {
-        Button(action: shuffle) { Label("Shuffle", systemImage: "shuffle") }
-          .buttonStyle(PlatterButtonStyle(height: size))
-      } else {
-        Button(action: shuffle) { Image(systemName: "shuffle") }
-          .buttonStyle(CircleButtonStyle(size: size))
-          .accessibilityLabel("Shuffle")
-      }
-      trailing(size)
-    }
-    .frame(maxWidth: isWide ? PageLayout.headerColumn : .infinity)
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-}
-
-extension PlayShuffle where Trailing == EmptyView {
-  init(play: @escaping () -> Void, shuffle: @escaping () -> Void) {
-    self.init(play: play, shuffle: shuffle) { _ in EmptyView() }
   }
 }
 

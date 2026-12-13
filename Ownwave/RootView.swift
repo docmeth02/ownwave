@@ -79,13 +79,20 @@ struct RootView: View {
     }
     .onChange(of: scenePhase, initial: true) { if $1 == .active { app.front = scene } }
     .focusedSceneObject(scene)
-    .environmentObject(app)
-    .environmentObject(scene)
-    .environmentObject(app.auth)
-    .environmentObject(app.player)
-    .environmentObject(app.albums)
-    .environmentObject(DownloadSession.shared)
-    .environmentObject(PinStore.shared)
+    .appObjects(app, scene: scene)
+  }
+}
+
+extension View {
+  /// The objects every screen of a window reads.
+  fileprivate func appObjects(_ app: AppModel, scene: SceneModel) -> some View {
+    environmentObject(app)
+      .environmentObject(scene)
+      .environmentObject(app.auth)
+      .environmentObject(app.player)
+      .environmentObject(app.albums)
+      .environmentObject(DownloadSession.shared)
+      .environmentObject(PinStore.shared)
   }
 }
 
@@ -215,7 +222,8 @@ struct AppTabs: View {
     .tabViewBottomAccessory { MiniPlayer() }
     .tourOverlay(tourStep)
     .fullScreenCover(isPresented: $scene.isNowPlayingPresented) {
-      NowPlayingView()
+      // A Mac presents the cover without the window's objects.
+      NowPlayingView().appObjects(app, scene: scene)
     }
     .sheet(isPresented: $scene.isSettingsPresented) { settingsSheet }
     .sheet(item: $scene.editing) { editorSheet($0) }
@@ -231,8 +239,7 @@ struct AppTabs: View {
       switch request {
       case .search:
         // As Settings: an open editor or Add to Playlist keeps its draft.
-        guard !scene.holdsDraft else { return }
-        scene.closePresentations()
+        guard scene.takeOver() else { return }
         show(.search)
       case .settings: openSettings()
       }
@@ -264,7 +271,7 @@ struct AppTabs: View {
 
   /// Pushes `route` onto the tab in front, over a closed Now Playing.
   func push(_ route: Route) {
-    scene.isNowPlayingPresented = false
+    guard scene.takeOver() else { return }
     paths[shown, default: []].append(route)
   }
 
@@ -282,11 +289,9 @@ struct AppTabs: View {
   /// Settings as a sheet in a regular width window, else pushed. Decided as
   /// it opens: an open Settings stays as it is when the window changes.
   func openSettings() {
-    // A draft is left only through its own Cancel or its end.
-    guard !scene.holdsDraft else { return }
     // One presentation at a time: the sheet cannot open over the cover, and
     // pushed Settings would sit under it.
-    scene.closePresentations()
+    guard scene.takeOver() else { return }
     if isRegular {
       scene.isSettingsPresented = true
     } else if paths[shown]?.contains(.settings) != true {
@@ -377,7 +382,7 @@ struct AppTabs: View {
   /// The widgets' links: `ownwave://nowplaying`, `ownwave://album/<id>`, and
   /// `ownwave://`, which only brings the app forward.
   private func open(_ url: URL) {
-    guard url.scheme == "ownwave", !scene.holdsDraft else { return }
+    guard url.scheme == "ownwave" else { return }
     switch url.host() {
     case "nowplaying":
       if app.player.nowPlaying != nil { scene.showNowPlaying() }
@@ -390,8 +395,7 @@ struct AppTabs: View {
             ?? listed.first(where: { $0.id == id })
         else { return }
         // A draft opened while the albums were read stays.
-        guard !scene.holdsDraft else { return }
-        scene.closePresentations()
+        guard scene.takeOver() else { return }
         tab = .home
         paths[.home, default: []].append(.album(album))
       }
@@ -421,21 +425,17 @@ struct AppTabs: View {
 
   /// Takes the tour to its step's screen; its end returns to Home.
   private func follow(_ step: TourStep?) {
+    // A logout ends the tour without it counting as seen.
+    if step == nil, app.auth.isLoggedIn { tourSeen = true }
     switch step {
     case .rate?, .why?, .peek?:
       // With nothing queued Now Playing closes itself, and the card stays
       // on the tabs.
       if app.player.nowPlaying != nil { scene.showNowPlaying() }
-      return
-    case .play?: show(.home)
-    case .taste?: show(.taste)
-    case .send?: show(.home, .watch)
-    case nil:
-      // A logout ends the tour without it counting as seen.
-      if app.auth.isLoggedIn { tourSeen = true }
-      show(.home)
+    case .play?, nil: if scene.takeOver() { show(.home) }
+    case .taste?: if scene.takeOver() { show(.taste) }
+    case .send?: if scene.takeOver() { show(.home, .watch) }
     }
-    scene.isNowPlayingPresented = false
   }
 
   /// Selects the tab `id` with only `routes` on its stack.

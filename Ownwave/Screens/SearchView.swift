@@ -17,6 +17,9 @@ struct SearchView: View {
   @EnvironmentObject private var albums: AlbumViewModel
   @EnvironmentObject private var player: PlayerViewModel
   @EnvironmentObject private var pins: PinStore
+  // Redraw the songs' marks when one is liked or rated from its menu.
+  @ObservedObject private var stars = StarStore.shared
+  @ObservedObject private var ratings = RatingStore.shared
   @Environment(\.palette) private var palette
   @Environment(\.contentWidth) private var width
   @Environment(\.openLibrary) private var openLibrary
@@ -59,6 +62,7 @@ struct SearchView: View {
     let query: String
     let artists: [Artist]
     let albums: [Album]
+    let playlists: [Playlist]
     let songs: [Song]?
   }
 
@@ -129,21 +133,27 @@ struct SearchView: View {
       // Read on every return, so a library synced meanwhile is searched.
       songs = await SmartPlaybackService.shared.searchableSongs()
     }
-    .task(id: Input(query: query, artists: albums.artists, albums: albums.albums, songs: songs)) {
+    .task(
+      id: Input(
+        query: query, artists: albums.artists, albums: albums.albums,
+        playlists: albums.playlists, songs: songs)
+    ) {
       guard let songs else { return }
       // Typing restarts this task; only a query left alone for a moment is
       // searched, so no scan runs for every keystroke.
       try? await Task.sleep(for: .milliseconds(250))
       guard !Task.isCancelled else { return }
-      let (query, artists, albumList) = (query, albums.artists, albums.albums)
+      let (query, artists, albumList, playlists) =
+        (query, albums.artists, albums.albums, albums.playlists)
       let results = await Task.detached {
         LibrarySearch.search(
-          query, artists: artists, albums: albumList, songs: songs, limits: .phone)
+          query, artists: artists, albums: albumList, playlists: playlists, songs: songs,
+          limits: .phone)
       }.value
       guard !Task.isCancelled else { return }
       found = results.map {
         Found(
-          // Trimmed as the search trims it, for the playlists matched here.
+          // Trimmed as the search trims it, for the line that quotes it.
           query: query.trimmingCharacters(in: .whitespacesAndNewlines), results: $0,
           top: LibrarySearch.topResult(query, in: $0, isPinned: pins.isPinned))
       }
@@ -275,9 +285,7 @@ struct SearchView: View {
       results.artists.map(MenuTarget.artist).filter { $0.id != top?.id })
     let albumTargets = pinnedFirst(
       results.albums.map(MenuTarget.album).filter { $0.id != top?.id })
-    let playlists = pinnedFirst(
-      albums.playlists.filter { $0.name.localizedStandardContains(found.query) }
-        .map(MenuTarget.playlist))
+    let playlists = pinnedFirst(results.playlists.map(MenuTarget.playlist))
     let allSongs = results.songs.map(MenuTarget.searched).filter { $0.id != top?.id }
     let songs = Array(allSongs.prefix(Self.songsInAll))
     // A wide column puts the first songs beside the top result.
@@ -294,7 +302,7 @@ struct SearchView: View {
       } else {
         section("Top result") { topCard(top) }
       }
-    } else if playlists.isEmpty {
+    } else if results.isEmpty {
       Text("Nothing matches \u{201C}\(found.query)\u{201D}.")
         .font(.rowSubtitle)
         .foregroundStyle(palette.secondary)
@@ -393,13 +401,15 @@ struct SearchView: View {
   @ViewBuilder
   private func row(_ target: MenuTarget) -> some View {
     switch target {
-    case .song(let song, _, _):
+    case .song(let song, _, _, _):
       // The album tells two versions of one title apart.
       let subtitle = [song.artist, song.albumName].filter { !$0.isEmpty }.joined(separator: " · ")
-      SongRow(song: song, menu: target, subtitle: subtitle, artSize: 42) {
+      SongRow(
+        song: song, menu: target, marks: player.marks(of: song), subtitle: subtitle, artSize: 42
+      ) {
         play(song)
       } trailing: {
-        EmptyView()
+        ItemMenuButton(target: target)
       }
     case .playlist(let playlist):
       opening(target) {
@@ -437,7 +447,7 @@ struct SearchView: View {
   private func opening(_ target: MenuTarget, @ViewBuilder label: () -> some View) -> some View {
     Group {
       switch target {
-      case .song(let song, _, _):
+      case .song(let song, _, _, _):
         Button {
           play(song)
         } label: {
@@ -520,7 +530,7 @@ struct SearchView: View {
   private func topArt(_ target: MenuTarget, side: CGFloat = 64) -> some View {
     Group {
       switch target {
-      case .song(let song, _, _): CoverArt(albumId: song.albumId, radius: 12)
+      case .song(let song, _, _, _): CoverArt(albumId: song.albumId, radius: 12)
       case .album(let album): CoverArt(albumId: album.id, radius: 12)
       case .artist(let artist): ArtistArt(artist: artist)
       default: GlyphTile.artist
@@ -559,7 +569,7 @@ struct SearchView: View {
       .accessibilityLabel("Artist Radio")
     case .album(let album):
       playButton(side: side) { play(album) }
-    case .song(let song, _, _):
+    case .song(let song, _, _, _):
       playButton(side: side) { play(song) }
     case .playlist, .radio:
       EmptyView()

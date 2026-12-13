@@ -12,9 +12,34 @@ extension XCTestCase {
     return UserDefaults(suiteName: name)!
   }
 
+  /// A folder of the test's own, removed when the test ends.
+  func makeTemporaryFolder() throws -> URL {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+    return folder
+  }
+
+  /// `store`, a plain one unless given, on a memory container of its own.
+  func makeMemoryStore<Store: CoreDataManager>(_ store: Store = CoreDataManager()) -> Store {
+    store.persistentContainer = CoreDataManager.inMemoryContainer()
+    return store
+  }
+
   /// Lets an answer's hop to the main actor run; yielding elsewhere would not.
   @MainActor func settle() async {
     for _ in 0..<5 { await Task.yield() }
+  }
+
+  /// Waits until `holds`, for work that leaves the main actor on its way (a
+  /// file written on its own queue) or takes more turns on a busy machine
+  /// than `settle()` yields. Gives up after `limit`, so the assertion after
+  /// it still reports.
+  @MainActor func settle(limit: Duration = .seconds(10), until holds: () -> Bool) async {
+    let deadline = ContinuousClock.now + limit
+    while !holds(), ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(1))
+    }
   }
 }
 

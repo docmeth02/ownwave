@@ -24,10 +24,10 @@ extension PlayerViewModel {
     // Offline the lookup could only time out; it counts as failed, so the
     // next play() asks again. Until the first verdict the monitor assumes the
     // server answers.
-    ConnectivityMonitor.shared.onFirstVerdict { [weak self] _ in
+    environment.reachability.onFirstVerdict { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self, self.starLookup == lookup, self.isCurrentTrack(songId) else { return }
-        guard ConnectivityMonitor.shared.canReachServer else {
+        guard self.environment.reachability.canReachServer() else {
           self.starLookupFailed = true
           return
         }
@@ -41,8 +41,8 @@ extension PlayerViewModel {
     // sent can reach the server after it answered this lookup.
     let canAdopt = !StarStore.shared.isPending(songId)
     let edits = StarStore.shared.editCount
-    Task { @MainActor [weak self] in
-      let starred = await LibraryAPI.isStarred(songId: songId)
+    Task { @MainActor [weak self, environment] in
+      let starred = await environment.starred(songId)
       // A newer lookup, another song or a cleared queue (logout) meanwhile.
       guard let self, self.starLookup == lookup, self.isCurrentTrack(songId) else { return }
       self.serverStarred = starred ?? false
@@ -65,7 +65,7 @@ extension PlayerViewModel {
   /// artist, album, duration and artwork for the system's Now Playing.
   func publishNowPlaying(title: String, artist: String, album: String, duration: Double) {
     let albumId = nowPlayingAlbumId
-    coverArt = DownloadStore.coverURL(albumId: albumId)
+    coverArt = environment.coverPath(albumId)
     let cover = coverArt.hasPrefix("/") ? UIImage(contentsOfFile: coverArt) : nil
     // The text goes out at once, with the cover when it is on the device and
     // never with the previous song's, which a song without one would keep.
@@ -79,15 +79,15 @@ extension PlayerViewModel {
     MainActor.assumeIsolated {
       updateRatingCommands()
       // A song change after something played; play() sets the first one.
-      if NowPlayingTarget.current != nil { publishSiriTarget() }
+      if environment.siriTarget.current() != nil { publishSiriTarget() }
     }
 
     guard cover == nil, !albumId.isEmpty else { return }
     let trackId = nowPlayingId
-    Task { @MainActor [weak self] in
+    Task { @MainActor [weak self, environment] in
       // Shares the cover cache's single download with the album art views,
       // and only for the song still playing.
-      guard let path = await CoverArtCacheManager.shared.coverPath(albumId: albumId),
+      guard let path = await environment.fetchCover(albumId),
         let image = UIImage(contentsOfFile: path), let self, self.isCurrentTrack(trackId)
       else { return }
       var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [String: Any]()
@@ -98,7 +98,7 @@ extension PlayerViewModel {
 
   /// What "this song" means to Siri: the song in the player, nil for none.
   @MainActor func publishSiriTarget() {
-    NowPlayingTarget.publish(nowPlaying, isLiveRadio: isLiveRadio)
+    environment.siriTarget.publish(nowPlaying, isLiveRadio)
   }
 
   private static func artwork(_ image: UIImage) -> MPMediaItemArtwork {
@@ -116,6 +116,7 @@ extension PlayerViewModel {
     nowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate] = rate
 
     MPNowPlayingInfoCenter.default().nowPlayingInfo = nowPlayingInfo
+    AppPlatform.publishPlayback(isPlaying: rate > 0)
   }
 
   func setupRemoteCommandCenter() {
@@ -141,15 +142,32 @@ extension PlayerViewModel {
       return .success
     }
 
+    if AppPlatform.takesPlayPauseKey {
+      commandCenter.togglePlayPauseCommand.addTarget { [weak self] _ in
+        guard let self = self else { return .commandFailed }
+        Task { @MainActor in
+          RequestLog.shared.note("audio remote play/pause playing=\(self.isPlaying)")
+          self.togglePlayback()
+        }
+        return .success
+      }
+    }
+
     commandCenter.nextTrackCommand.addTarget { [weak self] _ in
       guard let self = self else { return .commandFailed }
-      Task { @MainActor in self.nextSong(userInitiated: true) }
+      Task { @MainActor in
+        RequestLog.shared.note("audio remote next")
+        self.nextSong(userInitiated: true)
+      }
       return .success
     }
 
     commandCenter.previousTrackCommand.addTarget { [weak self] _ in
       guard let self = self else { return .commandFailed }
-      Task { @MainActor in self.prevSong() }
+      Task { @MainActor in
+        RequestLog.shared.note("audio remote previous")
+        self.prevSong()
+      }
       return .success
     }
 
@@ -159,6 +177,7 @@ extension PlayerViewModel {
       let positionTime = event.positionTime
       Task { @MainActor in
         guard !self.isLiveRadio, self.totalDuration > 0 else { return }
+        RequestLog.shared.note("audio remote seek")
         self.seek(to: positionTime / self.totalDuration)
       }
       return .success
@@ -234,14 +253,16 @@ extension PlayerViewModel {
     }
   }
 
-  /// Rates the now playing song, from the player's stars or the remote like
-  /// and dislike; 0 clears the rating.
+  /// Rates the now playing song, from the car's Rate sheet or the remote
+  /// like and dislike; 0 clears the rating.
   @MainActor func rateNowPlaying(_ rating: Int) {
     guard let song = nowPlaying, !isLiveRadio else { return }
     RatingStore.shared.set(rating, for: song)
   }
 
   @MainActor func updateRatingCommands() {
+    // The commands and their state belong to the player that took them.
+    guard environment.registersRemoteCommands else { return }
     let commandCenter = MPRemoteCommandCenter.shared()
     let isRateable = nowPlaying != nil && !isLiveRadio
     let rating = isRateable ? RatingStore.shared.rating(for: nowPlayingId ?? "") : 0
@@ -263,7 +284,15 @@ extension PlayerViewModel {
   /// StarStore over the state it was listed with.
   @MainActor func isStarred(_ song: Song) -> Bool {
     if isCurrent(song) { return isStarred }
-    return StarStore.shared.isStarred(
-      song.playbackID, listed: song.starred || song.starredAt != nil)
+    return StarStore.shared.isStarred(song.playbackID, listed: song.isListedLiked)
+  }
+
+  /// What a row shows of a listed song: its heart as `isStarred` answers,
+  /// and its own rating where that is a Boost or an Avoid. Two lookups, so
+  /// a screen that observes the player, StarStore and RatingStore can hand
+  /// every row its marks as plain values.
+  @MainActor func marks(of song: Song) -> [SongMark] {
+    SongMark.marks(
+      isLiked: isStarred(song), rating: RatingStore.shared.rating(for: song.playbackID))
   }
 }

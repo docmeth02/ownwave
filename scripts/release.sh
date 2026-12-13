@@ -1,9 +1,11 @@
 #!/bin/bash
 # Bumps the build number, tests, archives and uploads Ownwave to TestFlight,
-# then commits the bump and moves the testflight branch. Pushing stays manual.
+# the iOS archive (iPhone, iPad and the watch) and then the Mac's, and commits
+# the bump and moves the testflight branch. Pushing stays manual.
 #
 #   scripts/release.sh            release from main
-#   scripts/release.sh --dry-run  everything up to the upload, then undo the bump
+#   scripts/release.sh --dry-run  everything up to the uploads, the Mac package
+#                                 exported into a folder, then undo the bump
 #
 # The App Store Connect API key is read from ~/.appstoreconnect/flo-release.env
 # (ASC_KEY_PATH, ASC_KEY_ID, ASC_ISSUER_ID), which never enters the repo.
@@ -42,8 +44,11 @@ build=$((current + 1))
   -eq $(grep -c "CURRENT_PROJECT_VERSION = " "$project") ]] \
   || fail "expected every CURRENT_PROJECT_VERSION to be $current"
 
+# A source file missing from a target would show only as tests that never
+# ran or as a failed archive.
+ruby scripts/check-project.rb || fail "the project does not match its folders (above)"
+
 work=$(mktemp -d)
-log="$work/xcodebuild.log"
 # Every exit before the upload, a failure or a dry run, takes the bump back.
 bumped=false
 finish() {
@@ -58,22 +63,37 @@ bumped=true
 echo "release: build $build from $branch at $(git rev-parse --short HEAD)"
 
 echo "release: testing"
+log="$work/watch-tests.log"
 xcodebuild test -project Ownwave.xcodeproj -scheme "Ownwave Watch App" \
   -destination "platform=watchOS Simulator,id=$simulator" >"$log" 2>&1 \
   || fail "tests failed, see $log"
+log="$work/engine-tests.log"
 xcodebuild test -project Ownwave.xcodeproj -scheme "Ownwave EngineTests" \
   -destination "platform=iOS Simulator,id=$iphone_simulator" >"$log" 2>&1 \
   || fail "engine tests failed, see $log"
 
 echo "release: archiving"
+log="$work/archive.log"
 xcodebuild archive -project Ownwave.xcodeproj -scheme "Ownwave" -configuration Release \
   -destination "generic/platform=iOS" -archivePath "$work/ownwave.xcarchive" "${auth[@]}" \
   >"$log" 2>&1 || fail "archive failed, see $log"
 
-for path in "Ownwave.app/Ownwave" "OwnwaveWidgets.appex/OwnwaveWidgets" \
-  "Ownwave Watch App.app/Ownwave Watch App"; do
-  binary=$(find "$work/ownwave.xcarchive" -type f -path "*/$path" | head -1)
-  [[ -n "$binary" ]] || fail "no $path in the archive"
+echo "release: archiving for the Mac"
+# Universal: a generic Mac destination builds Apple silicon and Intel.
+log="$work/archive-mac.log"
+xcodebuild archive -project Ownwave.xcodeproj -scheme "Ownwave" -configuration Release \
+  -destination "generic/platform=macOS,variant=Mac Catalyst" \
+  -archivePath "$work/ownwave-mac.xcarchive" "${auth[@]}" \
+  >"$log" 2>&1 || fail "Mac archive failed, see $log"
+
+for path in "ownwave.xcarchive/Ownwave.app/Ownwave" \
+  "ownwave.xcarchive/OwnwaveWidgets.appex/OwnwaveWidgets" \
+  "ownwave.xcarchive/Ownwave Watch App.app/Ownwave Watch App" \
+  "ownwave-mac.xcarchive/Ownwave.app/Contents/MacOS/Ownwave"; do
+  archive=${path%%/*}
+  path=${path#*/}
+  binary=$(find "$work/$archive" -type f -path "*/$path" | head -1)
+  [[ -n "$binary" ]] || fail "no $path in $archive"
   # Through a file: grep -q ending a pipe early could fail the check open.
   strings "$binary" >"$work/strings.txt" || fail "cannot read $path"
   if grep -q FLO_DEBUG "$work/strings.txt"; then fail "$path contains FLO_DEBUG"; fi
@@ -91,35 +111,67 @@ for path in "Ownwave.app/Ownwave" "OwnwaveWidgets.appex/OwnwaveWidgets" \
 done
 
 if $dry_run; then
-  echo "release: dry run done, build $build archived in $work, nothing uploaded"
+  # What a real run uploads goes into a folder, so the Mac's signing and
+  # package are proved before a release.
+  log="$work/export-mac.log"
+  cp scripts/export.plist "$work/export-mac.plist"
+  plutil -replace destination -string export "$work/export-mac.plist"
+  xcodebuild -exportArchive -archivePath "$work/ownwave-mac.xcarchive" \
+    -exportOptionsPlist "$work/export-mac.plist" -exportPath "$work/export-mac" "${auth[@]}" \
+    >"$log" 2>&1 || fail "Mac export failed, see $log"
+  echo "release: dry run done, build $build archived in $work, the Mac package in" \
+    "$work/export-mac, nothing uploaded"
   exit 0
 fi
 
-echo "release: uploading"
+# The tree must still be the one built: the same branch and commit, and no
+# change but the bump. Asked before the upload, so that a tree changed during
+# the tests or the archive is not uploaded, and again after it, since a change
+# made meanwhile is neither committed with the bump nor taken back.
+unchanged() {
+  [[ $(git branch --show-current) == "$branch" && $(git rev-parse HEAD) == "$head" ]] \
+    && git diff --cached --quiet && git diff --quiet -- . ":(exclude)$project" \
+    && git show "HEAD:$project" \
+      | sed "s/CURRENT_PROJECT_VERSION = $current;/CURRENT_PROJECT_VERSION = $build;/" \
+      | cmp -s - "$project"
+}
+unchanged || { git status --short --branch >&2; fail "the branch, commit or tree changed" \
+  "during the run (status above), nothing uploaded"; }
+
+echo "release: uploading for iPhone, iPad and the watch"
 # A failed upload takes the bump back like any failure. The export can still
 # fail after App Store Connect took the build (a timeout while it waits for
 # the answer): the number is then taken there, and the next run, which counts
 # up from the same one, is refused at the upload after its tests and archive.
 # Before running again, set every CURRENT_PROJECT_VERSION to the number that
 # went up and commit that by hand, so the next run uploads the one after it.
+log="$work/upload.log"
 xcodebuild -exportArchive -archivePath "$work/ownwave.xcarchive" \
   -exportOptionsPlist scripts/export.plist -exportPath "$work/export" "${auth[@]}" \
   >"$log" 2>&1 || fail "upload failed, see $log"
 # Build $build is on App Store Connect now; its number must stay taken.
 bumped=false
 
-# The tree must still be the one built: the same branch and commit, and no
-# change but the bump. A change made during the run is neither committed with
-# the bump nor taken back.
-[[ $(git branch --show-current) == "$branch" && $(git rev-parse HEAD) == "$head" ]] \
-  && git diff --cached --quiet && git diff --quiet -- . ":(exclude)$project" \
-  && git show "HEAD:$project" \
-    | sed "s/CURRENT_PROJECT_VERSION = $current;/CURRENT_PROJECT_VERSION = $build;/" \
-    | cmp -s - "$project" \
-  || { git status --short --branch >&2; fail "build $build uploaded, but the branch, commit" \
-    "or tree changed during the run (status above); commit the bump and move testflight by hand"; }
+unchanged || { git status --short --branch >&2; fail "build $build uploaded, but the branch," \
+  "commit or tree changed during the upload (status above); commit the bump, move testflight" \
+  "and upload $work/ownwave-mac.xcarchive with scripts/export.plist by hand"; }
 git commit -q -m "bump build number to $build" -- "$project" \
   || fail "build $build uploaded, commit the bump by hand"
 echo "release: build $build uploaded and committed"
 git branch -f testflight HEAD || fail "move testflight to $(git rev-parse --short HEAD) by hand"
 echo "release: testflight moved to $(git rev-parse --short HEAD); push when ready"
+
+# Last, with the bump committed: the Mac's archive is built, and App Store
+# Connect numbers the Mac's builds apart from iOS's, so one that fails here
+# can still go up by hand with this number.
+echo "release: uploading for the Mac"
+log="$work/upload-mac.log"
+# Like the iOS upload, it can fail after App Store Connect took the build.
+xcodebuild -exportArchive -archivePath "$work/ownwave-mac.xcarchive" \
+  -exportOptionsPlist scripts/export.plist -exportPath "$work/export-mac" "${auth[@]}" \
+  >"$log" 2>&1 || fail "the Mac upload did not finish, see $log; unless App Store Connect" \
+  "shows the Mac's build $build, upload $work/ownwave-mac.xcarchive by hand with" \
+  "scripts/export.plist"
+echo "release: build $build uploaded for the Mac"
+# Kept until here: a failure's message points at its log in it.
+rm -rf "$work"

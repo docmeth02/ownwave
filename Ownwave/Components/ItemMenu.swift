@@ -21,10 +21,14 @@ struct ItemMenuItems: View {
   @ObservedObject private var watch = WatchLink.shared
   @ObservedObject private var ratings = RatingStore.shared
   @ObservedObject private var genres = LibraryGenres.shared
+  @ObservedObject private var connectivity = ConnectivityMonitor.shared
   @Environment(\.openRoute) private var openRoute
   @Environment(\.shownItemId) private var shownItemId
 
   private var actions: MenuActions { MenuActions(player: app.player, pins: pins, stars: stars) }
+
+  /// Changing a playlist, adding to one and making one need the server.
+  private var isOffline: Bool { !connectivity.canReachServer }
 
   var body: some View {
     if let isPinned = actions.isPinned(target) {
@@ -32,14 +36,22 @@ struct ItemMenuItems: View {
     }
     if target.canQueue {
       button("Play Next", "text.line.first.and.arrowtriangle.forward", .playNext)
-      button("Add to Queue", "text.line.last.and.arrowtriangle.forward", .addToQueue)
+      // A row of Up Next is queued already.
+      if target.queueRow != nil {
+        Button("Remove from Up Next", systemImage: "minus.circle") {
+          let removed = actions.removeFromQueue(target)
+          scene.showUndo(of: removed.map { [$0] } ?? [], "Removed from Up Next")
+        }
+      } else {
+        button("Add to Queue", "text.line.last.and.arrowtriangle.forward", .addToQueue)
+      }
     }
     if target.canLike {
       let liked = actions.isLiked(target)
       button(liked ? "Unlike" : "Like", liked ? "heart.slash" : "heart", .like)
     }
     Section {
-      if case .song(let song, _, _) = target, target.offersAlbum(except: shownItemId) {
+      if case .song(let song, _, _, _) = target, target.offersAlbum(except: shownItemId) {
         Button("Go to Album", systemImage: Glyph.album) {
           Task {
             let album = await app.albums.album(
@@ -83,8 +95,6 @@ struct ItemMenuItems: View {
 
   // MARK: - Playlists
 
-  // Each needs the server, so they wait while it cannot be reached.
-
   /// Edit Rules or Edit Playlist, Rename and Delete for a playlist of the
   /// user's.
   private func playlistChanges(_ playlist: Playlist) -> some View {
@@ -97,15 +107,14 @@ struct ItemMenuItems: View {
       Button("Rename", systemImage: "pencil") { scene.renaming = playlist }
       Button("Delete", systemImage: "trash", role: .destructive) { scene.deleting = playlist }
     }
-    .disabled(!ConnectivityMonitor.shared.canReachServer)
+    .disabled(isOffline)
   }
 
   /// Add to Playlist for a song or an album, and in Now Playing for the
   /// queue.
   @ViewBuilder private var addToPlaylist: some View {
-    let isOffline = !ConnectivityMonitor.shared.canReachServer
     switch target {
-    case .song(let song, _, _):
+    case .song(let song, _, _, _):
       Button("Add to Playlist", systemImage: "text.badge.plus") {
         scene.addToPlaylist(SceneModel.PlaylistAddition(song: song))
       }
@@ -130,9 +139,8 @@ struct ItemMenuItems: View {
   /// A new smart playlist that starts from the artist, or from a song's or
   /// an album's album, artist or genre.
   @ViewBuilder private var newSmartPlaylist: some View {
-    let isOffline = !ConnectivityMonitor.shared.canReachServer
     let starts = smartStarts
-    if case .artist(let artist) = target, Self.isKnown(artist.name) {
+    if case .artist(let artist) = target, artist.name.isKnownTag {
       Button("New Smart Playlist", systemImage: Glyph.smartPlaylist) {
         // A name the library only credits on songs is no album artist.
         scene.newSmartPlaylist(
@@ -156,11 +164,11 @@ struct ItemMenuItems: View {
     let artist: (field: SmartRules.Field, name: String)
     let genre: String?
     switch target {
-    case .song(let song, _, _):
+    case .song(let song, _, _, _):
       album = song.albumName
       artist = (.artist, song.artist)
       genre =
-        ([song.genre] + (song.genres ?? [])).compactMap { $0 }.first(where: Self.isKnown)
+        ([song.genre] + (song.genres ?? [])).compactMap { $0 }.first(where: \.isKnownTag)
         ?? genres.genre(of: song)
     // A downloaded playlist shown as an album has no album, artist or genre.
     case .album(let shown) where !shown.isPlaylist:
@@ -171,29 +179,18 @@ struct ItemMenuItems: View {
       return []
     }
     var starts: [(title: String, rule: SmartRules.Rule)] = []
-    if Self.isKnown(album) {
+    if album.isKnownTag {
       starts.append(("From This Album", SmartRules.Rule(.album, .is, .text(album))))
     }
-    if Self.isKnown(artist.name) {
+    if artist.name.isKnownTag {
       starts.append(
         ("From \(artist.name)", SmartRules.Rule(artist.field, .is, .text(artist.name))))
     }
-    if let genre, Self.isKnown(genre) {
+    if let genre, genre.isKnownTag {
       starts.append(("From Genre “\(genre)”", SmartRules.Rule(.genre, .is, .text(genre))))
     }
     return starts
   }
-
-  /// A name a rule can match: not empty, and not a stand-in for a missing
-  /// tag (the app's "Unknown Genre", Navidrome's "[Unknown Artist]").
-  private static func isKnown(_ name: String) -> Bool {
-    let name = name.trimmingCharacters(in: .whitespaces)
-    return !name.isEmpty && !standIns.contains(name)
-  }
-
-  private static let standIns: Set<String> = [
-    "Unknown Artist", "Unknown Album", "Unknown Genre", "[Unknown Artist]", "[Unknown Album]",
-  ]
 
   private func button(_ title: String, _ systemImage: String, _ action: MenuActions.Action)
     -> some View
@@ -219,7 +216,7 @@ struct ItemMenuItems: View {
   private var isLoading = false
 
   private init() {
-    AppModel.onLogout { LibraryGenres.shared.forget() }
+    SessionEvents.onLogout { LibraryGenres.shared.forget() }
   }
 
   /// Nil until the library was read, and for a song it does not know.
@@ -237,13 +234,13 @@ struct ItemMenuItems: View {
     guard !isLoading else { return }
     isLoading = true
     let syncedAt = Self.librarySyncedAt
-    let generation = LibraryCacheManager.shared.generation
+    let epoch = AuthService.shared.sessionEpoch
     Task {
       let index = await SmartPlaybackService.shared.libraryIndex(allowSync: false)
       let genres = index.songs.compactMapValues(\.genres.first)
       isLoading = false
       // Read before a logout: the previous account's songs.
-      guard LibraryCacheManager.shared.generation == generation else { return }
+      guard AuthService.shared.sessionEpoch == epoch else { return }
       // A library not synced yet is read again on the next ask, which a
       // published empty answer would start at once.
       guard !genres.isEmpty else { return }

@@ -38,24 +38,10 @@ struct AlbumTile: View {
             .lineLimit(2)
             .multilineTextAlignment(.leading)
             .typesettingLanguage(Locale.Language(identifier: "en"))
-          HStack(spacing: 4) {
-            Text(subtitle ?? album.albumArtist)
-            switch mark {
-            case .downloaded:
-              Image(systemName: "arrow.down.circle.fill")
-                .foregroundStyle(Color.downloaded)
-                .accessibilityLabel("Downloaded")
-            case .pinned:
-              Image(systemName: "pin.fill")
-                .foregroundStyle(palette.accent)
-                .accessibilityLabel("Pinned")
-            case nil:
-              EmptyView()
-            }
-          }
-          .font(.meta)
-          .foregroundStyle(palette.secondary)
-          .lineLimit(1)
+          AlbumLine(text: subtitle ?? album.albumArtist, mark: mark)
+            .font(.meta)
+            .foregroundStyle(palette.secondary)
+            .lineLimit(1)
         }
       }
       .frame(width: width)
@@ -63,6 +49,33 @@ struct AlbumTile: View {
     }
     .buttonStyle(.plain)
     .itemMenu(.album(album))
+  }
+}
+
+/// The line under an album's name with the glyph of its mark after it, in
+/// a tile and in a row of the Library's album list.
+struct AlbumLine: View {
+  let text: String
+  let mark: AlbumTile.Mark?
+
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    HStack(spacing: 4) {
+      Text(text)
+      switch mark {
+      case .downloaded:
+        Image(systemName: "arrow.down.circle.fill")
+          .foregroundStyle(Color.downloaded)
+          .accessibilityLabel("Downloaded")
+      case .pinned:
+        Image(systemName: "pin.fill")
+          .foregroundStyle(palette.accent)
+          .accessibilityLabel("Pinned")
+      case nil:
+        EmptyView()
+      }
+    }
   }
 }
 
@@ -174,24 +187,14 @@ struct PlaylistRow<Trailing: View>: View {
   let playlist: Playlist
   @ViewBuilder var trailing: Trailing
 
-  @Environment(\.palette) private var palette
-
   var body: some View {
-    HStack(spacing: 12) {
-      CoverArt(albumId: playlist.id, artId: playlist.artId, radius: 7)
-        .frame(width: 46, height: 46)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(playlist.name).font(.rowTitle).foregroundStyle(palette.text)
-        PlaylistLine(text: playlist.markedSummary, isSmart: playlist.isSmart)
-          .font(.rowSubtitle)
-          .foregroundStyle(palette.secondary)
-      }
-      .lineLimit(1)
-      Spacer(minLength: 0)
+    ItemRow(
+      art: .cover(albumId: playlist.id, artId: playlist.artId), title: playlist.name, artSize: 46
+    ) {
+      PlaylistLine(text: playlist.markedSummary, isSmart: playlist.isSmart)
+    } trailing: {
       trailing
     }
-    .padding(.vertical, 8)
-    .contentShape(Rectangle())
   }
 }
 
@@ -259,20 +262,14 @@ struct NewItemLabel<Trailing: View>: View {
   @Environment(\.palette) private var palette
 
   var body: some View {
-    HStack(spacing: 12) {
-      GlyphTile(systemImage: "plus", radius: 7).frame(width: 46, height: 46)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(title).font(.rowTitle).foregroundStyle(palette.accent)
-        if let subtitle {
-          Text(subtitle).font(.rowSubtitle).foregroundStyle(palette.secondary)
-        }
-      }
-      .lineLimit(1)
-      Spacer(minLength: 0)
+    ItemRow(
+      art: .glyph(GlyphTile(systemImage: "plus", radius: 7)), title: title,
+      titleColor: palette.accent, artSize: 46
+    ) {
+      if let subtitle { Text(subtitle) }
+    } trailing: {
       trailing
     }
-    .padding(.vertical, 8)
-    .contentShape(Rectangle())
   }
 }
 

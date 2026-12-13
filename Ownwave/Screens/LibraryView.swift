@@ -25,6 +25,13 @@ enum LibraryChip: String, CaseIterable, Identifiable {
   }
 }
 
+/// How the Library shows its albums, kept as their order is.
+enum AlbumLayout: String {
+  case grid, list
+
+  static let storageKey = "albumLayout"
+}
+
 struct LibraryView: View {
   @EnvironmentObject private var app: AppModel
   @EnvironmentObject private var scene: SceneModel
@@ -33,6 +40,8 @@ struct LibraryView: View {
   @EnvironmentObject private var albumViewModel: AlbumViewModel
   @EnvironmentObject private var downloadSession: DownloadSession
   @ObservedObject private var stars = StarStore.shared
+  // The liked songs' marks follow a rating set from a menu.
+  @ObservedObject private var ratings = RatingStore.shared
   @Environment(\.palette) private var palette
   @Environment(\.tabBarPlacement) private var barPlacement
 
@@ -50,6 +59,7 @@ struct LibraryView: View {
   /// The downloads folder, measured as Settings measures it.
   @State private var downloadsBytes: Int64 = 0
   @AppStorage(AlbumOrder.storageKey) private var albumOrder = AlbumOrder.initial
+  @AppStorage(AlbumLayout.storageKey) private var albumLayout = AlbumLayout.grid
   @AppStorage(ArtistOrder.storageKey) private var artistOrder = ArtistOrder.initial
   @AppStorage(PlaylistOrder.storageKey) private var playlistOrder = PlaylistOrder.initial
   @AppStorage(ArtistFilter.storageKey) private var artistFilter = ArtistFilter.albumArtists
@@ -76,7 +86,9 @@ struct LibraryView: View {
         }
         if !isSection || barPlacement != .sidebar {
           ChipBar(
-            options: LibraryChip.allCases.map { ($0, $0.title, $0 == .liked ? "heart.fill" : nil) },
+            options: LibraryChip.allCases.map {
+              ($0, $0.title, $0 == .liked ? ("heart.fill", Color.liked) : nil)
+            },
             selection: $chip)
         }
         content
@@ -88,6 +100,9 @@ struct LibraryView: View {
     .toolbar(.hidden, for: .navigationBar)
     .refreshable { await refresh() }
     .task(id: chip) { load() }
+    #if DEBUG
+      .debugOpensCached(cachedSongs) { CachedSongsView(songs: $0) }
+    #endif
     // An album being downloaded shows up with its first song, in Downloads
     // and as a mark in the grid; a playlist's count follows its update.
     // The view model reads the list again on removals itself.
@@ -96,7 +111,7 @@ struct LibraryView: View {
       if !albumViewModel.downloadedAlbums.contains(where: { $0.id == id }) {
         albumViewModel.fetchDownloadedAlbums()
       } else if chip == .downloads {
-        songCounts[id] = DownloadStore.downloadedMediaFileIds(collectionId: id).count
+        songCounts[id] = DownloadStore.storedMediaFileIds(collectionId: id).count
       }
       if chip == .downloads { measureDownloads() }
     }
@@ -112,18 +127,24 @@ struct LibraryView: View {
     case .albums:
       listed(
         albumViewModel.state(.albums), isEmpty: albumViewModel.albums.isEmpty,
-        empty: "No albums yet"
+        empty: AlbumViewModel.Library.albums.emptyText
       ) {
-        ListHeader(
-          count: counted(albumViewModel.albums.count, "album"),
-          orders: AlbumOrder.allCases.map { ($0, $0.label) }, order: $albumOrder)
-        AlbumGrid(
-          albums: sortedAlbums, downloaded: Set(albumViewModel.downloadedAlbums.map(\.id)))
+        HStack(spacing: 14) {
+          ListHeader(
+            count: counted(albumViewModel.albums.count, "album"),
+            orders: AlbumOrder.allCases.map { ($0, $0.label) }, order: $albumOrder)
+          albumLayoutButton
+        }
+        let downloaded = Set(albumViewModel.downloadedAlbums.map(\.id))
+        switch albumLayout {
+        case .grid: AlbumGrid(albums: sortedAlbums, downloaded: downloaded)
+        case .list: albumRows(sortedAlbums, downloaded: downloaded)
+        }
       }
     case .artists:
       listed(
         albumViewModel.state(.artists), isEmpty: albumViewModel.artists.isEmpty,
-        empty: "No artists yet"
+        empty: AlbumViewModel.Library.artists.emptyText
       ) {
         let artists = shownArtists
         ListHeader(
@@ -163,14 +184,15 @@ struct LibraryView: View {
         }
       }
       if playlists.isEmpty {
-        placeholder(albumViewModel.state(.playlists), empty: "No playlists yet")
+        placeholder(
+          albumViewModel.state(.playlists), empty: AlbumViewModel.Library.playlists.emptyText)
       }
       ListFooter(
         "Playlists are kept on your server.\n"
           + "Make and change them here or in Navidrome.")
     case .radios:
       listed(
-        radios.state, isEmpty: radios.radios.isEmpty, empty: "No radios on the server"
+        radios.state, isEmpty: radios.radios.isEmpty, empty: RadiosViewModel.emptyText
       ) {
         ListHeader(count: counted(radios.radios.count, "station"))
         LazyPlatter(count: radios.radios.count) {
@@ -179,7 +201,7 @@ struct LibraryView: View {
               scene.play(radio)
             } label: {
               ItemRow(
-                art: .glyph(.radio), title: radio.name, subtitle: "Internet radio", artSize: 46)
+                art: .glyph(.radio), title: radio.name, subtitle: .internetRadio, artSize: 46)
             }
             .buttonStyle(.plain)
             .itemMenu(.radio(radio))
@@ -191,6 +213,40 @@ struct LibraryView: View {
       liked
     case .downloads:
       downloads
+    }
+  }
+
+  /// Shows the other layout.
+  private var albumLayoutButton: some View {
+    let next: AlbumLayout = albumLayout == .grid ? .list : .grid
+    return Button {
+      albumLayout = next
+    } label: {
+      Image(systemName: next == .list ? "list.bullet" : "square.grid.2x2")
+    }
+    .font(.rowSubtitle.weight(.medium))
+    .foregroundStyle(palette.accent)
+    .padding(.trailing, 4)
+    .accessibilityLabel(next == .list ? "Show as List" : "Show as Grid")
+  }
+
+  /// Albums as rows with the facts and mark of their tile, made as they
+  /// scroll into view.
+  private func albumRows(_ albums: [Album], downloaded: Set<String>) -> some View {
+    LazyPlatter(count: albums.count) {
+      ForEach(Array(albums.enumerated()), id: \.element.id) { index, album in
+        NavigationLink(value: Route.album(album)) {
+          ItemRow(art: .cover(albumId: album.id), title: album.name, artSize: 46) {
+            AlbumLine(
+              text: album.albumArtist, mark: downloaded.contains(album.id) ? .downloaded : nil)
+          } trailing: {
+            Chevron()
+          }
+        }
+        .buttonStyle(.plain)
+        .itemMenu(.album(album))
+        .platterRow(index)
+      }
     }
   }
 
@@ -246,18 +302,17 @@ struct LibraryView: View {
       VStack(spacing: 26) {
         if !songs.isEmpty {
           VStack(spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-              SectionTitle("Songs")
+            SectionTitle("Songs", spacing: 10) {
               SongsButtons(collection: .liked(songs))
             }
             LazyPlatter(count: songs.count) {
               ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
                 let menu = MenuTarget.song(
                   song, context: SongCollection.Name.liked, isFromPlaylist: false)
-                SongRow(song: song, menu: menu, artSize: 46) {
+                SongRow(song: song, menu: menu, marks: player.marks(of: song), artSize: 46) {
                   scene.play(SongCollection.liked(songs), startingAt: index)
                 } trailing: {
-                  heart
+                  EmptyView()
                 }
                 .platterRow(index)
               }
@@ -315,11 +370,9 @@ struct LibraryView: View {
           }
           .buttonStyle(.plain)
         }
-        let playlists = Dictionary(
-          albumViewModel.playlists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         ForEach(Array(albums.enumerated()), id: \.element.id) { index, album in
           DownloadRow(
-            album: album, playlist: album.isPlaylist ? playlists[album.id] : nil,
+            album: album, playlist: albumViewModel.playlist(ofDownload: album),
             songCount: songCounts[album.id, default: 0]
           )
           .platterRow(cachedRows + index)
@@ -345,15 +398,8 @@ struct LibraryView: View {
 
   /// An empty list's loading, failed or empty state.
   private func placeholder(_ state: ListState, empty: String) -> some View {
-    Group {
-      if state.isLoading {
-        StateView(kind: .loading)
-      } else if state.failed {
-        StateView(
-          kind: .error("The server could not be reached.", retry: { Task { await refresh() } }))
-      } else {
-        StateView(kind: .empty(empty), systemImage: chip.systemImage)
-      }
+    StateView(state: state, empty: empty, systemImage: chip.systemImage) {
+      Task { await refresh() }
     }
     .pagePlaceholder()
   }
@@ -443,35 +489,26 @@ private struct DownloadRow: View {
       }
     }
     .buttonStyle(.plain)
-    .itemMenu(playlist.map(MenuTarget.playlist) ?? .album(album))
+    .itemMenu(playlist.map(MenuTarget.playlist) ?? .album(albumViewModel.asListed(album)))
   }
 
   private var row: some View {
     let status = self.status
-    return HStack(spacing: 12) {
-      CoverArt(albumId: album.id, radius: 7).frame(width: 46, height: 46)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(album.name).font(.rowTitle).foregroundStyle(palette.text)
-        Group {
-          switch status {
-          case .failed:
-            Text("Failed · tap to retry or remove").foregroundStyle(Color.destructive)
-          case .downloading(let percent):
-            Text("Downloading · \(percent)%")
-          case .idle:
-            Text(counted(songCount, "song"))
-          }
-        }
-        .font(.rowSubtitle)
-        .foregroundStyle(palette.secondary)
-        if case .downloading(let percent) = status {
-          ProgressView(value: Double(percent), total: 100)
-            .tint(palette.accent)
-            .padding(.top, 5)
-        }
+    return ItemRow(art: .cover(albumId: album.id), title: album.name, artSize: 46) {
+      switch status {
+      case .failed:
+        Text("Failed · tap to retry or remove").foregroundStyle(Color.destructive)
+      case .downloading(let percent):
+        Text(String.downloading(percent: percent))
+      case .idle:
+        Text(counted(songCount, "song"))
       }
-      .lineLimit(1)
-      Spacer(minLength: 0)
+      if case .downloading(let percent) = status {
+        ProgressView(value: Double(percent), total: 100)
+          .tint(palette.accent)
+          .padding(.top, 5)
+      }
+    } trailing: {
       Group {
         switch status {
         case .failed:
@@ -484,8 +521,6 @@ private struct DownloadRow: View {
       }
       .font(.system(size: 20))
     }
-    .padding(.vertical, 8)
-    .contentShape(Rectangle())
   }
 }
 
@@ -494,6 +529,10 @@ private struct CachedSongsView: View {
   let songs: [Song]
 
   @EnvironmentObject private var scene: SceneModel
+  @EnvironmentObject private var player: PlayerViewModel
+  // Redraw the songs' marks when one is liked or rated from its menu.
+  @ObservedObject private var stars = StarStore.shared
+  @ObservedObject private var ratings = RatingStore.shared
   @Environment(\.palette) private var palette
 
   var body: some View {
@@ -503,7 +542,7 @@ private struct CachedSongsView: View {
         ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
           let menu = MenuTarget.song(
             song, context: SongCollection.Name.cached, isFromPlaylist: false)
-          SongRow(song: song, menu: menu) {
+          SongRow(song: song, menu: menu, marks: player.marks(of: song)) {
             scene.play(SongCollection.cached(songs), startingAt: index)
           } trailing: {
             ItemMenuButton(target: menu)

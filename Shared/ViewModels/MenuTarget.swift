@@ -3,12 +3,14 @@
 //  Ownwave
 //
 
+import CoreData
 import Foundation
 
 /// What a hold (or the ••• button) opens the item menu for. Songs carry the
-/// collection they were listed in, which the queue keeps as their origin.
+/// collection they were listed in, which the queue keeps as their origin,
+/// and a song in Up Next its row there (`queued`).
 enum MenuTarget: Identifiable {
-  case song(Song, context: String, isFromPlaylist: Bool)
+  case song(Song, context: String, isFromPlaylist: Bool, queued: NSManagedObjectID? = nil)
   case album(Album)
   case artist(Artist)
   case playlist(Playlist)
@@ -16,7 +18,9 @@ enum MenuTarget: Identifiable {
 
   var id: String {
     switch self {
-    case .song(let song, _, _): "song-" + song.playbackID
+    // A song the queue holds twice has a menu for each of its rows.
+    case .song(let song, _, _, let row):
+      row.map { "queued-" + $0.uriRepresentation().absoluteString } ?? "song-" + song.playbackID
     case .album(let album): "album-" + album.id
     case .artist(let artist): "artist-" + artist.id
     case .playlist(let playlist): "playlist-" + playlist.id
@@ -26,7 +30,7 @@ enum MenuTarget: Identifiable {
 
   var title: String {
     switch self {
-    case .song(let song, _, _): song.title
+    case .song(let song, _, _, _): song.title
     case .album(let album): album.name
     case .artist(let artist): artist.name
     case .playlist(let playlist): playlist.name
@@ -36,7 +40,7 @@ enum MenuTarget: Identifiable {
 
   var subtitle: String {
     switch self {
-    case .song(let song, _, _): song.artist
+    case .song(let song, _, _, _): song.artist
     case .album(let album): album.albumArtist
     case .artist(let artist): artist.albumCount > 0 ? counted(artist.albumCount, "album") : ""
     case .playlist: "Playlist"
@@ -62,6 +66,23 @@ enum MenuTarget: Identifiable {
     return true
   }
 
+  /// The menu of a row in Up Next: its song as the queue keeps it, without
+  /// an artist id or a like of its own, and the row.
+  static func queued(_ entry: QueueEntity) -> MenuTarget {
+    .song(
+      Song(from: entry), context: entry.contextName ?? "", isFromPlaylist: entry.isFromPlaylist,
+      queued: entry.objectID)
+  }
+
+  /// The row of Up Next the menu is open on, nil anywhere else. For it Play
+  /// Next moves the row, and Remove from Up Next
+  /// (`MenuActions.removeFromQueue`) stands where Add to Queue would queue
+  /// the song a second time.
+  var queueRow: NSManagedObjectID? {
+    if case .song(_, _, _, let row) = self { return row }
+    return nil
+  }
+
   /// Navidrome stars songs, albums and artists only.
   var canLike: Bool {
     switch self {
@@ -82,7 +103,7 @@ enum MenuTarget: Identifiable {
   /// The artist id a song or album carries, the one Go to Artist opens.
   var carriedArtistId: String? {
     switch self {
-    case .song(let song, _, _):
+    case .song(let song, _, _, _):
       [song.artistId, song.albumArtistId].compactMap { $0 }.first { !$0.isEmpty }
     // An album's own artist: a compilation's track artist field may name
     // someone else, or "Various Artists".
@@ -94,7 +115,7 @@ enum MenuTarget: Identifiable {
   /// The name of the artist `carriedArtistId` names.
   var carriedArtistName: String {
     switch self {
-    case .song(let song, _, _): song.artist
+    case .song(let song, _, _, _): song.artist
     case .album(let album): album.albumArtistId.isEmpty ? album.artist : album.albumArtist
     case .artist, .playlist, .radio: ""
     }
@@ -103,7 +124,7 @@ enum MenuTarget: Identifiable {
   /// Whether Go to Album leads anywhere but `shown`, the item whose screen
   /// the menu is on: a song's album.
   func offersAlbum(except shown: String?) -> Bool {
-    guard case .song(let song, _, _) = self else { return false }
+    guard case .song(let song, _, _, _) = self else { return false }
     return !song.albumId.isEmpty && song.albumId != shown
   }
 
@@ -124,7 +145,7 @@ enum MenuTarget: Identifiable {
   func artistToOpen() async -> Artist? {
     let id: String?
     switch self {
-    case .song(let song, _, _):
+    case .song(let song, _, _, _):
       if let carried = carriedArtistId {
         id = carried
       } else {
@@ -141,8 +162,8 @@ enum MenuTarget: Identifiable {
       ?? Artist(id: id, name: carriedArtistName, albumCount: 0, mbzArtistID: nil)
   }
 
-  /// The songs an album or artist is queued from: offline only those that
-  /// play without the server, as the album screen and `playArtist` take.
+  /// The songs an album is queued from: offline only those that play
+  /// without the server, as the album screen takes.
   private static func library(serverReachable: Bool) async -> [Song] {
     let service = SmartPlaybackService.shared
     if serverReachable { return await service.loadCachedLibrary().songs }
@@ -151,8 +172,8 @@ enum MenuTarget: Identifiable {
 
   /// What Play Next and Add to Queue put in the queue, in play order, and
   /// the collection the queue names as their origin. Albums and artists come
-  /// from the cached library (synced first for an artist when it is empty;
-  /// offline only what plays here);
+  /// from the cached library (synced first for an artist it does not know,
+  /// as `playArtist` does; offline only what plays here);
   /// an album or playlist missing there from the server, or offline from its
   /// download. A downloaded playlist shown as an album queues as the
   /// playlist it is.
@@ -160,7 +181,7 @@ enum MenuTarget: Identifiable {
     serverReachable: Bool
   ) async -> (songs: [Song], context: String, isFromPlaylist: Bool) {
     switch self {
-    case .song(let song, let context, let isFromPlaylist):
+    case .song(let song, let context, let isFromPlaylist, _):
       return ([song], context, isFromPlaylist)
     case .album(let album) where album.isPlaylist:
       return (
@@ -170,7 +191,12 @@ enum MenuTarget: Identifiable {
       var songs = await Self.library(serverReachable: serverReachable)
         .filter { $0.albumId == album.id }
       if songs.isEmpty, serverReachable {
-        songs = (try? await LibraryAPI.getSongFromAlbum(id: album.id)) ?? []
+        do {
+          songs = try await LibraryAPI.getSongFromAlbum(id: album.id)
+        } catch {
+          RequestLog.shared.note(
+            "menu: songs of album \(album.id) not read: \(error.localizedDescription)")
+        }
       }
       if songs.isEmpty {
         // Offline: the downloaded tracks, which may be only some of them.
@@ -182,12 +208,8 @@ enum MenuTarget: Identifiable {
         album.name, false
       )
     case .artist(let artist):
-      var library = await Self.library(serverReachable: serverReachable)
-      if library.isEmpty, serverReachable {
-        library = await SmartPlaybackService.shared.syncSongLibrary()
-      }
-      let keys = await SmartPlaybackService.shared.libraryIndex(allowSync: false).artistKeys
-      let songs = library.filter { $0.isBy(artistId: artist.id, name: artist.name, keys: keys) }
+      let songs = await SmartPlaybackService.shared.songs(
+        byArtist: artist.id, name: artist.name, online: serverReachable)
       return (
         songs.sorted {
           ($0.year ?? 0, $0.albumName, $0.discNumber, $0.trackNumber)
@@ -209,7 +231,12 @@ enum MenuTarget: Identifiable {
   private static func playlistSongs(id: String, serverReachable: Bool) async -> [Song] {
     var songs: [Song] = []
     if serverReachable {
-      songs = (try? await LibraryAPI.getSongsByPlaylist(id: id)) ?? []
+      do {
+        songs = try await LibraryAPI.getSongsByPlaylist(id: id)
+      } catch {
+        RequestLog.shared.note(
+          "menu: songs of playlist \(id) not read: \(error.localizedDescription)")
+      }
     }
     if songs.isEmpty {
       songs = await MainActor.run { DownloadStore.getPlaylistSongs(playlistId: id) }
@@ -238,7 +265,7 @@ struct MenuActions {
   /// StarStore over the state they were listed with.
   func isLiked(_ target: MenuTarget) -> Bool {
     switch target {
-    case .song(let song, _, _): player.isStarred(song)
+    case .song(let song, _, _, _): player.isStarred(song)
     case .album(let album): stars.isStarred(album.id, listed: album.starred)
     case .artist(let artist): stars.isStarred(artist.id, listed: artist.starred)
     case .playlist, .radio: false
@@ -251,7 +278,7 @@ struct MenuActions {
   /// never "allowed".
   func ownRating(_ target: MenuTarget) -> Int? {
     switch target {
-    case .song(let song, _, _): RatingStore.shared.rating(for: song.playbackID)
+    case .song(let song, _, _, _): RatingStore.shared.rating(for: song.playbackID)
     case .artist(let artist): RatingStore.shared.artistRating(artist.id)
     case .album, .playlist, .radio: nil
     }
@@ -283,14 +310,45 @@ struct MenuActions {
     return isSet(action, on: target) ? symbol + ".fill" : symbol
   }
 
-  /// Whether the target is what plays: the song, or the artist of the song,
-  /// as the player's Avoid skip matches it.
-  private func isPlaying(_ target: MenuTarget) -> Bool {
-    guard !player.isLiveRadio else { return false }
-    switch target {
-    case .song(let song, _, _): return player.nowPlayingId == song.playbackID
-    case .artist(let artist): return NowPlayingTarget.current?.artistId == artist.id
-    case .album, .playlist, .radio: return false
+  /// Where the row is in Up Next by now: a song change or an edit since
+  /// the menu opened may have moved it. Nil once it left the queue, plays
+  /// or was played.
+  private func queueIndex(of row: NSManagedObjectID) -> Int? {
+    player.queue.firstIndex { $0.objectID == row }.flatMap {
+      $0 > player.activeQueueIdx ? $0 : nil
+    }
+  }
+
+  /// Remove from Up Next in the menu of a queue row: takes the row out and
+  /// returns it for an Undo (`PlayerViewModel.undoRemove`). Nil when the
+  /// row is gone or its song plays by now.
+  func removeFromQueue(_ target: MenuTarget) -> RemovedQueueEntry? {
+    guard let row = target.queueRow, let index = queueIndex(of: row) else { return nil }
+    return player.removeFromQueue(at: index)
+  }
+
+  /// What a like or an unlike answers.
+  static func likedText(_ liked: Bool) -> String { liked ? "Liked" : "Removed from Liked" }
+
+  /// Rates a song and returns the confirmation to show: for a Boost and an
+  /// Avoid, nil for any other rating and for a cleared one.
+  func rate(_ rating: Int, songId: String) -> String? {
+    rate(rating, isPlaying: !player.isLiveRadio && player.nowPlayingId == songId) {
+      RatingStore.shared.set(rating, playbackID: songId)
+    }
+  }
+
+  /// Sets a rating through `set`. `isPlaying` says the rated item is what
+  /// plays: the song, or the artist of the song, as the player's Avoid skip
+  /// matches it.
+  private func rate(_ rating: Int, isPlaying: Bool, set: () -> Void) -> String? {
+    // Read before the rating: an Avoid of what plays skips it at once.
+    let skips = rating == RatingStore.avoid && isPlaying && player.leavesForAnotherSong
+    set()
+    switch rating {
+    case RatingStore.boost: return "Boosted"
+    case RatingStore.avoid: return skips ? "Avoided · skipped" : "Avoided"
+    default: return nil
     }
   }
 
@@ -303,11 +361,18 @@ struct MenuActions {
       return pins.isPinned(pin.id, pin.kind) ? "Pinned" : "Unpinned"
     case .playNext, .addToQueue:
       guard target.canQueue else { return nil }
-      let generation = LibraryCacheManager.shared.generation
+      if let row = target.queueRow {
+        // The row itself moves; its song is not queued again.
+        guard action == .playNext, let index = queueIndex(of: row),
+          player.moveToNext(at: index)
+        else { return nil }
+        return "Playing next"
+      }
+      let epoch = AuthService.shared.sessionEpoch
       let reachable = ConnectivityMonitor.shared.isServerReachable
       let (songs, context, isFromPlaylist) = await target.queueSongs(serverReachable: reachable)
       // A logout meanwhile: these are the previous account's songs.
-      guard LibraryCacheManager.shared.generation == generation else { return nil }
+      guard AuthService.shared.sessionEpoch == epoch else { return nil }
       guard !songs.isEmpty else { return reachable ? "Nothing to queue" : .notAvailableOffline }
       let next = action == .playNext
       let queued =
@@ -319,28 +384,28 @@ struct MenuActions {
       // Offline it waits in StarStore until the server is back.
       let starred = !isLiked(target)
       switch target {
-      case .song(let song, _, _): stars.setSong(starred, id: song.playbackID)
+      case .song(let song, _, _, _): stars.setSong(starred, id: song.playbackID)
       case .album(let album): stars.set(starred, id: album.id)
       case .artist(let artist): stars.set(starred, id: artist.id)
       case .playlist, .radio: return nil
       }
-      return starred ? "Liked" : "Removed from Liked"
+      return Self.likedText(starred)
     case .boost, .avoid:
       guard let current = ownRating(target) else { return nil }
       let value = Self.rating(of: action)
       let rating = current == value ? 0 : value
-      // Read before the rating: an Avoid of what plays skips it at once.
-      let skips = rating == RatingStore.avoid && isPlaying(target) && player.leavesForAnotherSong
+      let text: String?
       switch target {
-      case .song(let song, _, _): RatingStore.shared.set(rating, playbackID: song.playbackID)
-      case .artist(let artist): RatingStore.shared.setArtist(rating, artistId: artist.id)
+      case .song(let song, _, _, _):
+        text = rate(rating, songId: song.playbackID)
+      case .artist(let artist):
+        let plays = !player.isLiveRadio && NowPlayingTarget.current?.artistId == artist.id
+        text = rate(rating, isPlaying: plays) {
+          RatingStore.shared.setArtist(rating, artistId: artist.id)
+        }
       case .album, .playlist, .radio: return nil
       }
-      switch rating {
-      case RatingStore.boost: return "Boosted"
-      case RatingStore.avoid: return skips ? "Avoided · skipped" : "Avoided"
-      default: return action == .boost ? "Boost cleared" : "Avoid cleared"
-      }
+      return text ?? (action == .boost ? "Boost cleared" : "Avoid cleared")
     }
   }
 }

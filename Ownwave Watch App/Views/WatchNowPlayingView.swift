@@ -104,7 +104,7 @@ struct WatchNowPlayingView: View {
             // On 41 and 42 mm the round toolbar buttons reach down beside it.
             .padding(.horizontal, Self.compact ? 22 : 0)
         }
-        Text(song.songName ?? "Unknown")
+        Text(song.title)
           .font(.song)
           .foregroundStyle(.white)
         if playerViewModel.isWaitingForConnection {
@@ -112,7 +112,7 @@ struct WatchNowPlayingView: View {
             .font(.meta)
             .foregroundStyle(Dusk.warningText)
         } else {
-          Text(song.artistName ?? "Unknown")
+          Text(song.artist)
             .font(.meta)
             .foregroundStyle(accent)
         }
@@ -250,13 +250,7 @@ struct WatchNowPlayingView: View {
       .contentShape(Circle())
   }
 
-  /// Fetching the stream, waiting for its data, as after a skip, or for the
-  /// server to be back.
-  private var isLoading: Bool {
-    !playerViewModel.isMediaFailed
-      && (playerViewModel.isMediaLoading || playerViewModel.isBuffering
-        || playerViewModel.isWaitingForConnection)
-  }
+  private var isLoading: Bool { playerViewModel.isLoading }
 
   /// A quarter arc going round once a second while the song loads. The
   /// timeline only exists while it is drawn and only runs while the player
@@ -315,41 +309,35 @@ struct WatchNowPlayingView: View {
 /// A boosted or avoided song says so next to the heart; other ratings make
 /// no statement to the mix.
 private struct RatingChip: View {
-  let title: String
-  let systemImage: String
-  let color: Color
+  let mark: SongMark
 
   init?(rating: Int) {
-    switch rating {
-    case RatingStore.boost: (title, systemImage, color) = ("Boosted", "star.fill", .warning)
-    case RatingStore.avoid:
-      (title, systemImage, color) = ("Avoided", "hand.thumbsdown.fill", .destructive)
-    default: return nil
-    }
+    guard let mark = SongMark(rating: rating) else { return nil }
+    self.mark = mark
   }
 
   var body: some View {
     Group {
       // The 41 and 42 mm row has no room for the label.
       if WatchNowPlayingView.compact {
-        chip(Image(systemName: systemImage))
+        chip(Image(systemName: mark.systemImage))
       } else {
         chip(
           HStack(spacing: 4) {
-            Image(systemName: systemImage)
-            Text(title)
+            Image(systemName: mark.systemImage)
+            Text(mark.title)
           })
       }
     }
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(title)
+    .accessibilityLabel(mark.title)
     .accessibilityAddTraits(.isButton)
   }
 
   private func chip(_ content: some View) -> some View {
     content
       .font(.captionLabel)
-      .foregroundStyle(color)
+      .foregroundStyle(mark.color)
       .lineLimit(1)
       .padding(.horizontal, 8)
       .frame(minHeight: 28)

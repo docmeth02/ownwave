@@ -9,22 +9,25 @@ struct PlaylistView: View {
   let playlist: Playlist
 
   @EnvironmentObject private var scene: SceneModel
+  @EnvironmentObject private var player: PlayerViewModel
   @EnvironmentObject private var albumViewModel: AlbumViewModel
   @EnvironmentObject private var downloads: DownloadSession
   @ObservedObject private var sync = PlaylistSync.shared
+  // Redraw the songs' marks when one is liked or rated from its menu.
+  @ObservedObject private var stars = StarStore.shared
+  @ObservedObject private var ratings = RatingStore.shared
   @Environment(\.palette) private var palette
   @Environment(\.contentWidth) private var width
   @Environment(\.dismiss) private var dismiss
   @Environment(\.scenePhase) private var scenePhase
 
   @StateObject private var loader = CollectionSongs()
-  /// The media ids of its songs on the device; nil while it has no
-  /// download here.
-  @State private var stored: Set<String>?
+  /// What the device holds of it, for the download control too.
+  @State private var stored = CollectionDownload.Stored()
 
   /// As the server lists it now, so a rename or a rules edit shows here.
   private var current: Playlist {
-    albumViewModel.playlists.first { $0.id == playlist.id } ?? playlist
+    albumViewModel.current(playlist)
   }
 
   /// The playlist with the songs shown, for downloading and the menu.
@@ -101,7 +104,7 @@ struct PlaylistView: View {
       #endif
     }
     // Saved again here or elsewhere: its songs may differ.
-    .onChange(of: current.songsStamp) { loader.refresh() }
+    .onChange(of: albumViewModel.songsStamp(of: current)) { loader.refresh() }
     // Back in front: a change made elsewhere meanwhile shows.
     .onChange(of: scenePhase) {
       guard $1 == .active else { return }
@@ -146,7 +149,7 @@ struct PlaylistView: View {
   /// here; a note for a download whose playlist the server no longer has.
   /// Nothing, and no room taken, for any other playlist.
   @ViewBuilder private func details(_ current: Playlist, top: CGFloat) -> some View {
-    let isKeptDownload = isGone && stored != nil
+    let isKeptDownload = isGone && stored.hasRecord
     let note = current.editNote
     if current.isSmart || note != nil || isKeptDownload {
       let alignment: TextAlignment = isWide ? .leading : .center
@@ -171,7 +174,8 @@ struct PlaylistView: View {
   /// The download control's note says "Updating" while an update's songs
   /// arrive.
   private func actions(isUpdating: Bool) -> some View {
-    CollectionActions(playlist: loaded, isUpdating: isUpdating, reload: loader.reload)
+    CollectionActions(
+      playlist: loaded, stored: stored, isUpdating: isUpdating, reload: loader.reload)
   }
 
   // MARK: - Update
@@ -181,7 +185,7 @@ struct PlaylistView: View {
   private func notice(_ current: Playlist) -> PlaylistSync.Notice? {
     sync.notice(
       for: playlist.id, isSmart: current.isSmart, listed: loader.isListed ? loader.songs : nil,
-      here: download ?? [], status: downloads.status(collectionId: playlist.id))
+      here: download, status: downloads.status(collectionId: playlist.id))
   }
 
   /// "3 new · 2 removed", or "3 new · 2 no longer match" for a smart
@@ -228,7 +232,8 @@ struct PlaylistView: View {
         // A playlist can hold a song twice.
         ForEach(Array(loader.songs.enumerated()), id: \.offset) { index, song in
           PlaylistTrackRow(
-            song: song, menu: .song(song, context: current.name, isFromPlaylist: true),
+            song: song, marks: player.marks(of: song),
+            menu: .song(song, context: current.name, isFromPlaylist: true),
             isNew: download.map { !$0.contains(song.mediaFileId) } ?? false
           ) {
             scene.play(Album(from: loaded), startingAt: index)
@@ -257,26 +262,24 @@ struct PlaylistView: View {
 
   // MARK: - Download
 
-  /// Its download as the screen compares it with the list.
-  private var download: Set<String>? {
+  /// Its download as the screen compares it with the list: the songs here
+  /// under its record, which an update follows; none without it.
+  private var download: Set<String> {
     #if DEBUG
       if let debug = Self.debugDownload(of: loader.songs) { return debug }
     #endif
-    return stored
+    return stored.hasRecord ? stored.ids : []
   }
 
   private func refreshDownload() {
-    let id = playlist.id
-    stored =
-      DownloadStore.hasRecord(collectionId: id)
-      ? DownloadStore.storedMediaFileIds(collectionId: id) : nil
+    stored = CollectionDownload.Stored(collectionId: playlist.id)
     leaveIfGone()
   }
 
   /// A playlist deleted on the server leaves its screen, unless its download
   /// stays here.
   private func leaveIfGone() {
-    if isGone, stored == nil { dismiss() }
+    if isGone, !stored.hasRecord { dismiss() }
   }
 }
 
@@ -376,9 +379,10 @@ private struct EmptyPlaylistButton: View {
 }
 
 /// A playlist song: its cover, the title with a waveform in the accent
-/// while it plays, the artist, its length and the ••• menu.
+/// while it plays, the artist, its marks, its length and the ••• menu.
 private struct PlaylistTrackRow: View {
   let song: Song
+  let marks: [SongMark]
   let menu: MenuTarget
   /// A song that the playlist's download does not hold yet.
   var isNew = false
@@ -408,6 +412,7 @@ private struct PlaylistTrackRow: View {
           .lineLimit(1)
       }
       Spacer(minLength: 0)
+      SongMarks(marks: marks)
       if isNew {
         Text("New").capsLabel().foregroundStyle(palette.accent)
       }

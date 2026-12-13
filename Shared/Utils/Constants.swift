@@ -72,6 +72,11 @@ enum UserDefaultsKeys {
   static let keepPlaying = "keepPlaying"
   static let showMixReasons = "showMixReasons"
   static let mixVariety = "mixVariety"
+  // Songs play equally loud (Loudness). Also the name the player observes
+  // it under, `UserDefaults.normalizeVolume`.
+  static let normalizeVolume = "normalizeVolume"
+  // The dB songs play above the reference level; observed like the above.
+  static let volumeBoost = "volumeBoost"
   // The server's play queue is saved and offered (PlayQueueSync).
   static let syncQueue = "syncQueue"
   /// Stored under its first name, from when only smart playlists synced.
@@ -88,7 +93,7 @@ enum UserDefaultsKeys {
   static let pendingStarSongs = "pendingStarSongs"
   static let confirmedRatings = "confirmedRatings"
   static let confirmedArtistRatings = "confirmedArtistRatings"
-  // The account whose queued plays and pending edits outlived its session.
+  // The account the queued plays and pending edits belong to (PendingWork).
   static let pendingWorkAccount = "pendingWorkAccount"
   static let downloadsRestartOnActivation = "downloadsRestartOnActivation"
 }
