@@ -93,6 +93,7 @@ private final class World: @unchecked Sendable {
       keepPlaying: { [self] in keepPlaying },
       normalizeVolume: { false },
       volumeBoost: { 0 },
+      normalizeMode: { .automatic },
       activateAudio: { [self] answer in
         activations.append(answer)
         did("activate")
@@ -150,7 +151,7 @@ private final class World: @unchecked Sendable {
           did("siri none")
         },
         current: { [self] in siriTarget }),
-      gain: { _ in nil },
+      gain: { _, _ in nil },
       coverPath: { _ in "" },
       fetchCover: { _ in nil },
       starred: { _ in nil },
@@ -186,6 +187,7 @@ private final class World: @unchecked Sendable {
     state["stored.listened"] = stored(UserDefaultsKeys.nowPlayingListened)
     state["stored.mode"] = stored(UserDefaultsKeys.playbackMode)
     state["stored.shuffle"] = defaults.shuffleOrder.map { "\($0)" } ?? "none"
+    state["stored.startedShuffled"] = "\(defaults.startedShuffled)"
     state["stored.queue"] = service.getQueue().map { $0.id ?? "-" }.joined(separator: ",")
     return state
   }
@@ -222,7 +224,7 @@ final class PlayerStateTests: XCTestCase {
     var boost = 6.0
     var environment = world.environment
     environment.normalizeVolume = { isNormalizing }
-    environment.gain = { _ in -10 }
+    environment.gain = { _, _ in Loudness.Gain(dB: -10, source: .song) }
     environment.volumeBoost = { boost }
     let player = Player(environment: environment)
     await turn()
@@ -240,6 +242,99 @@ final class PlayerStateTests: XCTestCase {
     isNormalizing = false
     player.applyLoudness()
     XCTAssertEqual(player.debugState["player.volume"], "1.0")
+  }
+
+  /// The songs' gains for "Normalize by": the album's -6 dB where asked
+  /// for, else the song's -12 dB.
+  private func normalizing(by mode: @escaping () -> Loudness.Mode) -> Player.Environment {
+    var environment = world.environment
+    environment.normalizeVolume = { true }
+    environment.normalizeMode = mode
+    environment.gain = { _, album in
+      album ? Loudness.Gain(dB: -6, source: .album) : Loudness.Gain(dB: -12, source: .song)
+    }
+    return environment
+  }
+
+  private let albumLevel = "\(Loudness.volume(gain: -6))"
+  private let songLevel = "\(Loudness.volume(gain: -12))"
+  private let album = SongCollection(
+    id: "al", name: "Album", songs: ["a", "b", "c"].map { Song.fixture($0) })
+
+  /// Automatic plays an album in its order at the album's gain, and at the
+  /// songs' own the same album shuffled, by its Shuffle or in the player, a
+  /// mix, and an artist's songs under the name of an album of the artist's
+  /// own name. A shuffle switched on or off and a new mode apply to the
+  /// song in the player at once.
+  func testAutomaticNormalizationTakesTheAlbumGainForAnAlbumInOrder() async {
+    var mode = Loudness.Mode.automatic
+    let player = Player(environment: normalizing { mode })
+    await turn()
+
+    XCTAssertTrue(player.playItem(item: album))
+    XCTAssertEqual(player.debugState["player.volume"], albumLevel)
+    player.shuffleCurrentQueue()
+    XCTAssertEqual(player.debugState["player.volume"], songLevel)
+    player.shuffleCurrentQueue()
+    XCTAssertEqual(player.debugState["player.volume"], albumLevel)
+
+    XCTAssertTrue(player.shuffleItem(item: album))
+    XCTAssertEqual(player.debugState["player.volume"], songLevel)
+    // Shuffle switched off in the player leaves the order the Shuffle made.
+    player.shuffleCurrentQueue()
+    player.shuffleCurrentQueue()
+    XCTAssertEqual(player.debugState["player.volume"], songLevel)
+
+    XCTAssertTrue(player.playItem(item: SongCollection.smartShuffle(album.songs)))
+    XCTAssertEqual(player.debugState["player.volume"], songLevel)
+    let artist = SongCollection.artist(
+      id: "ar", name: "Album",
+      songs: [Song.fixture("a"), Song.fixture("x", album: "al2", albumName: "Other")])
+    XCTAssertTrue(player.playItem(item: artist))
+    XCTAssertEqual(player.debugState["player.volume"], songLevel)
+
+    XCTAssertTrue(player.playItem(item: album))
+    XCTAssertEqual(player.debugState["player.volume"], albumLevel)
+    // The player hears of a write to the setting itself.
+    let key = UserDefaultsKeys.normalizeMode
+    let stored = UserDefaults.standard.object(forKey: key)
+    defer { UserDefaults.standard.set(stored, forKey: key) }
+    mode = .song
+    UserDefaults.standard.set(
+      UserDefaults.standard.normalizeMode == "song" ? "album" : "song", forKey: key)
+    await turn()
+    XCTAssertEqual(player.debugState["player.volume"], songLevel)
+    mode = .album
+    XCTAssertTrue(player.playItem(item: SongCollection.smartShuffle(album.songs)))
+    XCTAssertEqual(player.debugState["player.volume"], albumLevel)
+  }
+
+  /// A queue started shuffled stays so after a relaunch and on the device
+  /// it is handed to, whose snapshot flattens the shuffle; a snapshot from
+  /// a device that does not say plays an album as in its order.
+  func testAShuffledStartSurvivesARelaunchAndAHandoff() async {
+    let environment = normalizing { .automatic }
+    let player = Player(environment: environment)
+    await turn()
+    XCTAssertTrue(player.shuffleItem(item: album))
+    XCTAssertEqual(world.state(of: player)["stored.startedShuffled"], "true")
+    let snapshot = player.snapshot(budgetBytes: 100_000)
+    XCTAssertEqual(snapshot?.shuffled, true)
+
+    let relaunched = Player(environment: environment)
+    await turn()
+    XCTAssertEqual(relaunched.debugState["queue.startedShuffled"], "true")
+    XCTAssertEqual(relaunched.debugState["player.volume"], songLevel)
+
+    XCTAssertTrue(relaunched.playItem(item: album))
+    XCTAssertEqual(relaunched.debugState["queue.startedShuffled"], "false")
+    XCTAssertEqual(world.state(of: relaunched)["stored.startedShuffled"], "false")
+    guard var snapshot else { return XCTFail("no snapshot") }
+    XCTAssertTrue(relaunched.adoptQueue(snapshot, play: false))
+    XCTAssertEqual(relaunched.debugState["player.volume"], songLevel)
+    snapshot.shuffled = nil
+    XCTAssertTrue(relaunched.adoptQueue(snapshot, play: false))
+    XCTAssertEqual(relaunched.debugState["player.volume"], albumLevel)
   }
 
   /// A station's endless length outlives a logout: a Next, a Previous or a
@@ -678,6 +773,7 @@ final class PlayerStateTests: XCTestCase {
     assertState(
       of: player,
       [
+        "queue.startedShuffled": "false", "stored.startedShuffled": "false",
         "counter.load": "0", "counter.noProgress": "0", "counter.play": "0",
         "counter.replacements": "0", "counter.starLookup": "0", "counter.start": "0",
         "counter.userStarts": "0", "flags.blocked": "false", "flags.buffering": "false",
@@ -703,7 +799,7 @@ final class PlayerStateTests: XCTestCase {
         "start.watch": "none", "stored.index": "none", "stored.listened": "0",
         "stored.mode": "none", "stored.progress": "none", "stored.qualified": "0",
         "stored.queue": "", "stored.shuffle": "none", "wait": "none", "wiring.avoids": "set",
-        "wiring.buffering": "set", "wiring.interruptions": "2", "wiring.loudness": "3",
+        "wiring.buffering": "set", "wiring.interruptions": "2", "wiring.loudness": "4",
         "wiring.modes": "none", "wiring.ratings": "set", "wiring.reachability": "set",
         "wiring.stars": "set",
       ])
@@ -718,6 +814,7 @@ final class PlayerStateTests: XCTestCase {
     assertState(
       of: player,
       [
+        "queue.startedShuffled": "false", "stored.startedShuffled": "false",
         "counter.load": "1", "counter.noProgress": "1", "counter.play": "0",
         "counter.replacements": "1", "counter.starLookup": "1", "counter.start": "0",
         "counter.userStarts": "0", "flags.blocked": "false", "flags.buffering": "false",
@@ -744,7 +841,7 @@ final class PlayerStateTests: XCTestCase {
         "stored.index": "1", "stored.listened": "12", "stored.mode": "repeatAlbum",
         "stored.progress": "0.25", "stored.qualified": "none", "stored.queue": "a,b,c",
         "stored.shuffle": "none", "wait": "none", "wiring.avoids": "set", "wiring.buffering": "set",
-        "wiring.interruptions": "2", "wiring.loudness": "3", "wiring.modes": "none",
+        "wiring.interruptions": "2", "wiring.loudness": "4", "wiring.modes": "none",
         "wiring.ratings": "set", "wiring.reachability": "set", "wiring.stars": "set",
       ])
   }
@@ -840,6 +937,7 @@ final class PlayerStateTests: XCTestCase {
     assertChanges(
       of: player, since: before,
       [
+        "queue.startedShuffled": "true",
         "counter.load": "30", "counter.noProgress": "40", "counter.play": "10",
         "counter.replacements": "60", "counter.starLookup": "70", "counter.start": "20",
         "counter.userStarts": "50", "flags.blocked": "true", "flags.buffering": "true",
@@ -872,7 +970,8 @@ final class PlayerStateTests: XCTestCase {
       [
         "item.inPlayer", "player.volume", "queue.ids", "queue.index", "queue.mode",
         "stored.index", "stored.listened", "stored.mode", "stored.progress", "stored.qualified",
-        "stored.queue", "stored.shuffle", "wiring.avoids", "wiring.buffering",
+        "stored.queue", "stored.shuffle", "stored.startedShuffled", "wiring.avoids",
+        "wiring.buffering",
         "wiring.interruptions", "wiring.loudness", "wiring.modes", "wiring.ratings",
         "wiring.reachability", "wiring.stars",
       ])
@@ -1017,6 +1116,7 @@ final class PlayerStateTests: XCTestCase {
     assertChanges(
       of: player, since: before,
       [
+        "queue.startedShuffled": "false",
         "counter.load": "31", "counter.noProgress": "41", "counter.play": "11",
         "counter.start": "21", "counter.userStarts": "51", "flags.blocked": "false",
         "flags.failed": "false", "flags.loading": "false", "flags.playing": "false",
@@ -1057,6 +1157,7 @@ final class PlayerStateTests: XCTestCase {
     assertChanges(
       of: player, since: before,
       [
+        "queue.startedShuffled": "false",
         "counter.replacements": "61", "queue.failures": "0", "queue.ids": "x,y",
         "queue.radio": "none", "queue.shuffling": "false", "queue.stored": "",
       ])
@@ -1072,6 +1173,7 @@ final class PlayerStateTests: XCTestCase {
     assertChanges(
       of: player, since: before,
       [
+        "queue.startedShuffled": "false",
         "counter.load": "31", "counter.noProgress": "41", "counter.play": "11",
         "counter.replacements": "61", "counter.start": "21", "counter.userStarts": "51",
         "flags.blocked": "false", "flags.failed": "false", "flags.waiting": "false",
@@ -1141,6 +1243,7 @@ final class PlayerStateTests: XCTestCase {
     assertChanges(
       of: player, since: before,
       [
+        "queue.startedShuffled": "false",
         "counter.load": "31", "counter.noProgress": "41", "counter.play": "11",
         "counter.replacements": "61", "counter.starLookup": "71", "counter.start": "21",
         "counter.userStarts": "51", "flags.failed": "false", "flags.loading": "false",
@@ -1183,6 +1286,7 @@ final class PlayerStateTests: XCTestCase {
     assertChanges(
       of: player, since: before,
       [
+        "queue.startedShuffled": "false",
         "counter.load": "31", "counter.noProgress": "42", "counter.play": "12",
         "counter.replacements": "61", "counter.starLookup": "71", "counter.start": "22",
         "counter.userStarts": "51", "flags.blocked": "false", "flags.failed": "false",

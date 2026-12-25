@@ -32,7 +32,8 @@ struct PlaylistEditor: View {
 
   @EnvironmentObject private var scene: SceneModel
   @EnvironmentObject private var albums: AlbumViewModel
-  @ObservedObject private var connectivity = ConnectivityMonitor.shared
+  // Follows its changes only: the monitor itself publishes every probe.
+  @State private var canReachServer = ConnectivityMonitor.shared.canReachServer
   @Environment(\.palette) private var palette
   @Environment(\.contentWidth) private var width
   // Not private: the debug launch hook fills and saves a draft.
@@ -64,7 +65,7 @@ struct PlaylistEditor: View {
 
   /// Why Save is off, said under the form. A playlist without songs saves.
   private var saveHint: String? {
-    if !connectivity.canReachServer { return .notAvailableOffline }
+    if !canReachServer { return .notAvailableOffline }
     if loadedIds == nil { return loadFailed ? "Load the songs to save." : "Loading the songs." }
     if name.trimmed.isEmpty { return SaveHint.needsName }
     return nil
@@ -116,6 +117,7 @@ struct PlaylistEditor: View {
       case .addSongs: SongPicker(draft: $entries)
       }
     }
+    .onReceive(ConnectivityMonitor.shared.canReachServerChanges) { canReachServer = $0 }
     .task {
       if playlist == nil { isNameFocused = true }
       await load()

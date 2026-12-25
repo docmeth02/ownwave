@@ -211,7 +211,7 @@ struct CollectionActions: View {
         progress: Double(percent))
     case .failed:
       note(
-        "Download failed", detail: "Tap download to retry", color: .destructive, progress: 100)
+        "Download failed", detail: "Download again to retry", color: .destructive, progress: 100)
     case .none, .partial, .done:
       EmptyView()
     }

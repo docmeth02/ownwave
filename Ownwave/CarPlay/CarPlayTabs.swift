@@ -8,15 +8,6 @@ import Combine
 
 // The four tabs and the lists pushed from them.
 extension CarPlayController {
-  /// `ConnectivityMonitor.canReachServer`, once per change.
-  var reachability: AnyPublisher<Bool, Never> {
-    let monitor = ConnectivityMonitor.shared
-    return monitor.$isOnline.combineLatest(monitor.$isServerReachable)
-      .map { $0 && $1 }
-      .removeDuplicates()
-      .eraseToAnyPublisher()
-  }
-
   // MARK: - Home
 
   func homeTab() -> TabScreen {
@@ -38,7 +29,7 @@ extension CarPlayController {
       PinStore.shared.objectWillChange.eraseToAnyPublisher(),
       StarStore.shared.$stars.map { _ in }.eraseToAnyPublisher(),
       PlayQueueSync.shared.$offer.map { _ in }.eraseToAnyPublisher(),
-      reachability.map { _ in }.eraseToAnyPublisher())
+      ConnectivityMonitor.shared.canReachServerChanges.map { _ in }.eraseToAnyPublisher())
     return TabScreen(
       template: template,
       sections: { [weak self] in self?.homeSections(playSomething: playSomething) ?? [] },
@@ -126,14 +117,16 @@ extension CarPlayController {
         completion()
       }
     }
-    Publishers.CombineLatest(player.$isGeneratingMix, reachability)
-      .sink { [weak item] building, online in
-        item?.setDetailText(
-          building
-            ? .buildingMix
-            : online ? .playSomethingLine : "Offline · from downloaded songs")
-      }
-      .store(in: &subscriptions)
+    Publishers.CombineLatest(
+      player.$isGeneratingMix, ConnectivityMonitor.shared.canReachServerChanges
+    )
+    .sink { [weak item] building, online in
+      item?.setDetailText(
+        building
+          ? .buildingMix
+          : online ? .playSomethingLine : "Offline · from downloaded songs")
+    }
+    .store(in: &subscriptions)
     Publishers.CombineLatest3(player.$queue, player.$activeQueueIdx, player.$isPlaying)
       // Published values are set after their subscribers hear of them.
       .receive(on: DispatchQueue.main)
@@ -283,7 +276,7 @@ extension CarPlayController {
   private func albumsList() -> CPListTemplate {
     libraryList(
       "Albums", empty: AlbumViewModel.Library.albums.emptyText, items: albums.$albums,
-      order: AlbumOrder.storedSort, cover: { .row($1, albumId: $0.id) }
+      pins: .album, order: AlbumOrder.storedSort, cover: { .row($1, albumId: $0.id) }
     ) {
       $0.albumRow($1)
     }
@@ -292,14 +285,14 @@ extension CarPlayController {
   private func artistsList() -> CPListTemplate {
     libraryList(
       "Artists", empty: AlbumViewModel.Library.artists.emptyText, items: albums.$artists,
-      order: ArtistOrder.storedSort
+      pins: .artist, order: ArtistOrder.storedSort
     ) { $0.artistRow($1) }
   }
 
   private func playlistsList() -> CPListTemplate {
     libraryList(
       "Playlists", empty: AlbumViewModel.Library.playlists.emptyText, items: albums.$playlists,
-      order: PlaylistOrder.storedSort,
+      pins: .playlist, order: PlaylistOrder.storedSort,
       cover: { .row($1, albumId: $0.id, artId: $0.artId) }
     ) {
       $0.playlistRow($1)
@@ -307,33 +300,55 @@ extension CarPlayController {
   }
 
   private func radiosList() -> CPListTemplate {
-    libraryList("Radios", empty: RadiosViewModel.emptyText, items: radios.$radios) {
+    libraryList(
+      "Radios", empty: RadiosViewModel.emptyText, items: radios.$radios, pins: .radio
+    ) {
       $0.radioRow($1)
     }
   }
 
-  /// A pushed list of `items` in the order the phone's Library chose,
-  /// rebuilt when they or the order change, with each item's cover when `cover` makes
-  /// one. The template keeps the subscription.
-  private func libraryList<Item: Equatable>(
-    _ title: String, empty: String, items: Published<[Item]>.Publisher,
+  /// A pushed list of `items` in the order the phone's Library chose, the
+  /// pinned ones also on top under "Pinned" as there, rebuilt when the
+  /// items, the order or the pins change, with each item's cover when
+  /// `cover` makes one. The template keeps the subscription.
+  private func libraryList<Item: Equatable & Identifiable>(
+    _ title: String, empty: String, items: Published<[Item]>.Publisher, pins kind: PinStore.Kind,
     order: AnyPublisher<([Item]) -> [Item], Never> = Just({ $0 }).eraseToAnyPublisher(),
     cover: ((Item, CPListItem) -> CarPlayImages.Cover)? = nil,
     row: @escaping (CarPlayController, Item) -> CPListItem
-  ) -> CPListTemplate {
+  ) -> CPListTemplate where Item.ID == String {
     let template = CPListTemplate(title: title, sections: [])
     template.emptyViewTitleVariants = [empty]
+    // The store announces a change before it is stored.
+    let pins = PinStore.shared.objectWillChange
+      .receive(on: DispatchQueue.main)
+      .prepend(())
+      .map { PinStore.shared.pinned(kind) }
+      .removeDuplicates()
     template.userInfo =
       items
       .removeDuplicates()
-      .combineLatest(order)
-      .sink { [weak self, weak template] items, order in
+      .combineLatest(order, pins)
+      .sink { [weak self, weak template] items, order, pins in
         guard let self, let template else { return }
-        let items = Array(order(items).prefix(CPListTemplate.maximumItemCount))
-        let rows = items.map { row(self, $0) }
-        template.updateSections([CPListSection(items: rows)])
+        let ordered = order(items)
+        let pinned = Array(
+          ordered.filter { pins.contains($0.id) }.prefix(CPListTemplate.maximumItemCount))
+        let shown = pinned + ordered.prefix(CPListTemplate.maximumItemCount - pinned.count)
+        let rows = shown.map { row(self, $0) }
+        // The pins alone can fill the list.
+        let sections = [
+          ("Pinned", Array(rows.prefix(pinned.count))),
+          ("All \(title)", Array(rows.dropFirst(pinned.count))),
+        ]
+        template.updateSections(
+          pinned.isEmpty
+            ? [CPListSection(items: rows)]
+            : sections.filter { !$0.1.isEmpty }.map {
+              CPListSection(items: $0.1, header: $0.0, sectionIndexTitle: nil)
+            })
         guard let cover else { return }
-        images.loadCovers(zip(items, rows).map(cover), size: CarPlayImages.rowSize)
+        images.loadCovers(zip(shown, rows).map(cover), size: CarPlayImages.rowSize)
       }
     return template
   }
@@ -412,7 +427,7 @@ extension CarPlayController {
       albums.$albums.map { _ in }.eraseToAnyPublisher(),
       albums.$artists.map { _ in }.eraseToAnyPublisher(),
       StarStore.shared.$stars.map { _ in }.eraseToAnyPublisher(),
-      reachability.map { _ in }.eraseToAnyPublisher())
+      ConnectivityMonitor.shared.canReachServerChanges.map { _ in }.eraseToAnyPublisher())
     return TabScreen(
       template: template,
       sections: { [weak self] in self?.likedSections(songs) ?? [] },

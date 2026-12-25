@@ -24,8 +24,9 @@ struct SearchView: View {
   @Environment(\.contentWidth) private var width
   @Environment(\.openLibrary) private var openLibrary
 
-  /// The last queries, newest first, one per line.
-  @AppStorage("recentSearches") private var storedRecents = ""
+  /// Set by the Albums list's search button until the chip is taken.
+  @Binding var opensOnAlbums: Bool
+  @AppStorage(LibrarySearch.recentsKey) private var storedRecents = ""
   @State private var query = ""
   @FocusState private var isFieldFocused: Bool
   /// The cached song library, nil until it is read.
@@ -54,6 +55,18 @@ struct SearchView: View {
     case all, artists, albums, songs
 
     var title: String { rawValue.capitalized }
+
+    /// All, and the chips whose kind has results.
+    static func offered(for found: Found) -> [ResultKind] {
+      allCases.filter { kind in
+        switch kind {
+        case .all: true
+        case .artists: !found.results.artists.isEmpty
+        case .albums: !found.results.albums.isEmpty
+        case .songs: !found.results.songs.isEmpty
+        }
+      }
+    }
   }
 
   /// What a search depends on: it runs again when the query or a list
@@ -67,23 +80,7 @@ struct SearchView: View {
   }
 
   /// The results of the query that was searched, which lags the typed one.
-  private struct Found {
-    let query: String
-    let results: LibrarySearch.Results
-    let top: MenuTarget?
-
-    /// All, and the chips whose kind has results.
-    var kinds: [ResultKind] {
-      ResultKind.allCases.filter { kind in
-        switch kind {
-        case .all: true
-        case .artists: !results.artists.isEmpty
-        case .albums: !results.albums.isEmpty
-        case .songs: !results.songs.isEmpty
-        }
-      }
-    }
-  }
+  private typealias Found = LibrarySearch.Found
 
   var body: some View {
     ScrollView {
@@ -104,7 +101,7 @@ struct SearchView: View {
           field
           SettingsButton(onlyUnderTopBar: true)
         }
-        if let kinds = found?.kinds, kinds.count > 1 {
+        if let kinds = found.map(ResultKind.offered), kinds.count > 1 {
           ChipBar(options: kinds.map { ($0, $0.title, nil) }, selection: shownKind)
         }
       }
@@ -121,8 +118,14 @@ struct SearchView: View {
       #endif
       if query.isEmpty { isFieldFocused = true }
     }
-    // Command-F, also while the tab is in front.
-    .onReceive(scene.requests) { if $0 == .search { isFieldFocused = true } }
+    // Command-F and the Albums list's button, also while the tab is in front.
+    .onReceive(scene.requests) { if case .search = $0 { isFieldFocused = true } }
+    // Also on the first appearance: the request came before the tab was built.
+    .onChange(of: opensOnAlbums, initial: true) {
+      guard $1 else { return }
+      kind = .albums
+      opensOnAlbums = false
+    }
     // A new search starts on All; refining one keeps its chip.
     .onChange(of: query) { if $1.isEmpty { kind = .all } }
     .artistRadio(radio)
@@ -139,23 +142,12 @@ struct SearchView: View {
         playlists: albums.playlists, songs: songs)
     ) {
       guard let songs else { return }
-      // Typing restarts this task; only a query left alone for a moment is
-      // searched, so no scan runs for every keystroke.
-      try? await Task.sleep(for: .milliseconds(250))
-      guard !Task.isCancelled else { return }
-      let (query, artists, albumList, playlists) =
-        (query, albums.artists, albums.albums, albums.playlists)
-      let results = await Task.detached {
-        LibrarySearch.search(
-          query, artists: artists, albums: albumList, playlists: playlists, songs: songs,
-          limits: .phone)
-      }.value
-      guard !Task.isCancelled else { return }
-      found = results.map {
-        Found(
-          // Trimmed as the search trims it, for the line that quotes it.
-          query: query.trimmingCharacters(in: .whitespacesAndNewlines), results: $0,
-          top: LibrarySearch.topResult(query, in: $0, isPinned: pins.isPinned))
+      do {
+        found = try await LibrarySearch.found(
+          query, artists: albums.artists, albums: albums.albums, playlists: albums.playlists,
+          songs: songs, limits: .phone, isPinned: pins.isPinned)
+      } catch {
+        // Restarted: the newer query or list is searched instead.
       }
     }
   }
@@ -199,13 +191,13 @@ struct SearchView: View {
   }
 
   private var recents: [String] {
-    storedRecents.split(separator: "\n").map(String.init)
+    LibrarySearch.recents(storedRecents)
   }
 
   /// The recent queries, and under them cards into the Library's lists.
   @ViewBuilder private var emptyPage: some View {
     if !recents.isEmpty {
-      section("Recent") {
+      section("Recent", link: "Clear", action: clearRecents) {
         FlowLayout(spacing: 8) {
           ForEach(recents, id: \.self) { recent in
             Button(recent) { query = recent }.buttonStyle(ChipStyle())
@@ -247,7 +239,7 @@ struct SearchView: View {
   /// results.
   private var shownKind: Binding<ResultKind> {
     Binding {
-      found?.kinds.contains(kind) == true ? kind : .all
+      found.map(ResultKind.offered)?.contains(kind) == true ? kind : .all
     } set: {
       kind = $0
     }
@@ -255,10 +247,17 @@ struct SearchView: View {
 
   /// Keeps `query` at the front of the recent queries.
   private func remember(_ query: String) {
-    let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !query.isEmpty else { return }
-    let others = recents.filter { $0.caseInsensitiveCompare(query) != .orderedSame }
-    storedRecents = ([query] + others).prefix(Self.maxRecents).joined(separator: "\n")
+    storedRecents = LibrarySearch.remembering(query, in: storedRecents, limit: Self.maxRecents)
+  }
+
+  /// Remembers the query whose results are on screen, which can lag the
+  /// typed one, as one of them is opened or played.
+  private func rememberShown() {
+    if let found { remember(found.query) }
+  }
+
+  private func clearRecents() {
+    storedRecents = ""
   }
 
   // MARK: - Results
@@ -303,7 +302,8 @@ struct SearchView: View {
         section("Top result") { topCard(top) }
       }
     } else if results.isEmpty {
-      Text("Nothing matches \u{201C}\(found.query)\u{201D}.")
+      // Trimmed as the search trims it.
+      Text("Nothing matches \u{201C}\(found.query.trimmed)\u{201D}.")
         .font(.rowSubtitle)
         .foregroundStyle(palette.secondary)
         .multilineTextAlignment(.center)
@@ -314,7 +314,7 @@ struct SearchView: View {
       // One row when wide, a shelf of two and a bit when narrow; See all
       // while there are more.
       let count = isWide ? AlbumGrid.smallTiles(in: width) : 2
-      section("Albums", seeAll: albumTargets.count > count ? { kind = .albums } : nil) {
+      section("Albums", action: albumTargets.count > count ? { kind = .albums } : nil) {
         if isWide {
           TileShelf { ForEach(albumTargets.prefix($0)) { albumTile($0) } }
         } else {
@@ -353,8 +353,8 @@ struct SearchView: View {
   @ViewBuilder
   private func albumTile(_ target: MenuTarget, width: CGFloat? = nil) -> some View {
     if case .album(let album) = target {
-      AlbumTile(album: album, width: width, mark: pins.isPinned(target) ? .pinned : nil)
-        .simultaneousGesture(TapGesture().onEnded { remember(query) })
+      AlbumTile(album: album, width: width, marks: pins.isPinned(target) ? [.pinned] : [])
+        .simultaneousGesture(TapGesture().onEnded { rememberShown() })
     }
   }
 
@@ -362,9 +362,11 @@ struct SearchView: View {
     LibrarySearch.pinnedFirst(targets, isPinned: pins.isPinned)
   }
 
-  /// A titled part of the results; `seeAll` picks the chip with the rest.
+  /// A titled part of the page, with `link` in the accent on its heading
+  /// while there is an `action`: See all picks the chip with the rest.
   private func section(
-    _ title: String, seeAll: (() -> Void)? = nil, @ViewBuilder content: () -> some View
+    _ title: String, link: String = "See all", action: (() -> Void)? = nil,
+    @ViewBuilder content: () -> some View
   ) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(alignment: .firstTextBaseline) {
@@ -372,7 +374,7 @@ struct SearchView: View {
           .font(.rowSubtitle.weight(.semibold))
           .foregroundStyle(palette.secondary)
         Spacer(minLength: 0)
-        if let seeAll { Button("See all", action: seeAll).seeAllStyle() }
+        if let action { Button(link, action: action).seeAllStyle() }
       }
       .padding(.horizontal, 4)
       content()
@@ -391,7 +393,7 @@ struct SearchView: View {
         ForEach(targets) { row($0) }
       }
       if let title {
-        section(title, seeAll: seeAll) { platter }
+        section(title, action: seeAll) { platter }
       } else {
         platter
       }
@@ -432,13 +434,7 @@ struct SearchView: View {
 
   @ViewBuilder
   private func pinMark(_ target: MenuTarget) -> some View {
-    if pins.isPinned(target) {
-      Image(systemName: "pin.fill")
-        .font(.system(size: 15, weight: .semibold))
-        .foregroundStyle(palette.accent)
-        .padding(.trailing, 4)
-        .accessibilityLabel("Pinned")
-    }
+    if pins.isPinned(target) { PinMark() }
   }
 
   /// What a tap on a result does around `label`: a song plays, an album,
@@ -464,7 +460,7 @@ struct SearchView: View {
       }
     }
     .buttonStyle(.plain)
-    .simultaneousGesture(TapGesture().onEnded { remember(query) })
+    .simultaneousGesture(TapGesture().onEnded { rememberShown() })
   }
 
   // MARK: - Top result
@@ -588,7 +584,7 @@ struct SearchView: View {
   // MARK: - Playing
 
   private func play(_ song: Song) {
-    remember(query)
+    rememberShown()
     scene.play(SongCollection.search(song))
   }
 
@@ -596,7 +592,7 @@ struct SearchView: View {
   /// the server, offline from its download. Something started while they
   /// were asked for keeps playing.
   private func play(_ album: Album) {
-    remember(query)
+    rememberShown()
     let starts = app.player.userStarts
     albumPlay?.cancel()
     albumPlay = Task {
@@ -612,16 +608,18 @@ struct SearchView: View {
 
   /// Artist Radio as the artist's screen starts it.
   private func startRadio(_ artist: Artist) {
-    remember(query)
+    rememberShown()
     radio.start(artist, in: scene)
   }
 
   #if DEBUG
     /// Simulator verification only: FLO_DEBUG_SEARCH=<query> types a query,
     /// as on the watch; FLO_DEBUG_SEARCH_CHIP=artists|albums|songs picks a
-    /// chip.
+    /// chip; FLO_DEBUG_SEARCH_TAP=clear clears the recent queries as their
+    /// Clear does.
     private func applyDebugQuery() {
       let environment = ProcessInfo.processInfo.environment
+      if environment["FLO_DEBUG_SEARCH_TAP"] == "clear" { clearRecents() }
       if let chip = environment["FLO_DEBUG_SEARCH_CHIP"].flatMap({ ResultKind(rawValue: $0) }) {
         kind = chip
       }

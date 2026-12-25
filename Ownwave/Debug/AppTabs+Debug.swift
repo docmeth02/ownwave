@@ -85,9 +85,24 @@
     // that list with FLO_DEBUG_SCREEN=library: the chip, or in a regular width
     // window its sidebar tab, which FLO_DEBUG_SCREEN=playlist selects there
     // too; FLO_DEBUG_LIBRARY_SWITCH=<list> then switches to another as that
-    // list's chip does there. Settings opens as the gear opens it.
+    // list's chip does there. FLO_DEBUG_LIBRARY_SEARCH=1 then sends what the
+    // Albums list's search button sends. Settings opens as the gear opens it.
+    // FLO_DEBUG_PIN=<album|artist|playlist|radio>:<id>[,…] pins those first,
+    // =clear unpins everything, for the lists' pinned sections.
     func runDebugScreen() async {
       let env = ProcessInfo.processInfo.environment
+      for pin in env["FLO_DEBUG_PIN", default: ""].split(separator: ",") {
+        let parts = pin.split(separator: ":", maxSplits: 1).map(String.init)
+        if pin == "clear" {
+          for kind in [PinStore.Kind.album, .artist, .playlist, .radio] {
+            for id in PinStore.shared.pinned(kind) { PinStore.shared.toggle(id, kind) }
+          }
+        } else if parts.count == 2, let kind = PinStore.Kind(rawValue: parts[0]),
+          !PinStore.shared.isPinned(parts[1], kind)
+        {
+          PinStore.shared.toggle(parts[1], kind)
+        }
+      }
       guard let screen = env["FLO_DEBUG_SCREEN"] else { return }
       let id = env["FLO_DEBUG_SCREEN_ID"]
       // A size class change meanwhile starts the hook over.
@@ -102,6 +117,10 @@
         if isRegular, let next = env["FLO_DEBUG_LIBRARY_SWITCH"].flatMap(LibraryChip.init) {
           try? await Task.sleep(for: .seconds(2))
           select(.section(next))
+        }
+        if env["FLO_DEBUG_LIBRARY_SEARCH"] == "1" {
+          try? await Task.sleep(for: .seconds(2))
+          scene.requests.send(.search(albums: true))
         }
       case "taste": tab = .taste
       case "search": tab = .search

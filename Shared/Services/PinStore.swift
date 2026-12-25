@@ -34,19 +34,22 @@ final class PinStore: ObservableObject {
     return Set(defaults.stringArray(forKey: key) ?? [])
   }
 
+  /// The pinned ones of `items`, in their order: what a list shows on top.
+  func pinned<Item: Identifiable>(of items: [Item], _ kind: Kind) -> [Item]
+  where Item.ID == String {
+    let ids = pinned(kind)
+    return ids.isEmpty ? [] : items.filter { ids.contains($0.id) }
+  }
+
   /// The pinned ones of the lists: albums, artists, playlists, then
   /// stations, each in its list's order.
   func targets(
     albums: [Album], artists: [Artist] = [], playlists: [Playlist] = [], radios: [Radio] = []
   ) -> [MenuTarget] {
-    func kept<T: Identifiable>(_ items: [T], _ kind: Kind) -> [T] where T.ID == String {
-      let ids = pinned(kind)
-      return ids.isEmpty ? [] : items.filter { ids.contains($0.id) }
-    }
-    return kept(albums, .album).map(MenuTarget.album)
-      + kept(artists, .artist).map(MenuTarget.artist)
-      + kept(playlists, .playlist).map(MenuTarget.playlist)
-      + kept(radios, .radio).map(MenuTarget.radio)
+    pinned(of: albums, .album).map(MenuTarget.album)
+      + pinned(of: artists, .artist).map(MenuTarget.artist)
+      + pinned(of: playlists, .playlist).map(MenuTarget.playlist)
+      + pinned(of: radios, .radio).map(MenuTarget.radio)
   }
 
   func isPinned(_ id: String, _ kind: Kind) -> Bool {

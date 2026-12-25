@@ -53,7 +53,7 @@ struct SongPicker: View {
           .submitLabel(.search)
         }
         results
-        Text("Added songs go to the end of the playlist. Nothing is saved until you tap Save.")
+        Text("Added songs go to the end of the playlist. Nothing is saved until you choose Save.")
           .font(.footnote)
           .foregroundStyle(palette.secondary)
           .padding(.horizontal, 4)

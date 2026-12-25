@@ -199,9 +199,12 @@ enum MenuTarget: Identifiable {
         }
       }
       if songs.isEmpty {
-        // Offline: the downloaded tracks, which may be only some of them.
-        // The view context, so on main.
-        songs = await MainActor.run { DownloadStore.getSongsByAlbumId(albumId: album.id) }
+        // Offline, by the verdict a failed request above has corrected:
+        // the downloaded tracks here, which may be only some of them. The
+        // view context, so on main.
+        songs = await MainActor.run {
+          DownloadStore.playableNow(DownloadStore.getSongsByAlbumId(albumId: album.id))
+        }
       }
       return (
         songs.sorted(by: Song.albumOrder),
@@ -227,7 +230,8 @@ enum MenuTarget: Identifiable {
     }
   }
 
-  /// A playlist's songs in its order: the server's list, else its download.
+  /// A playlist's songs in its order: the server's list, else its download,
+  /// offline only the songs here.
   private static func playlistSongs(id: String, serverReachable: Bool) async -> [Song] {
     var songs: [Song] = []
     if serverReachable {
@@ -239,7 +243,9 @@ enum MenuTarget: Identifiable {
       }
     }
     if songs.isEmpty {
-      songs = await MainActor.run { DownloadStore.getPlaylistSongs(playlistId: id) }
+      songs = await MainActor.run {
+        DownloadStore.playableNow(DownloadStore.getPlaylistSongs(playlistId: id))
+      }
     }
     return songs
   }

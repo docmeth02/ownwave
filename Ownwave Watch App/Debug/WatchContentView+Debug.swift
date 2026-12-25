@@ -290,9 +290,10 @@
     }
 
     // FLO_DEBUG_SCREEN=<name> pushes one screen four seconds after
-    // launch, for screenshots: albums, artists, playlists, album, playlist
-    // (FLO_DEBUG_SCREEN_ID=<id> opens that album or playlist instead of the
-    // first),
+    // launch, for screenshots: albums, recent (Recently Played's See all),
+    // artists, playlists, album, playlist
+    // (FLO_DEBUG_SCREEN_ID=<id> opens that album, playlist or artist instead
+    // of the first),
     // artist, liked, radios, downloads, settings, queue, search
     // (FLO_DEBUG_SEARCH=<query> fills in the query); player selects the
     // player page; login and login-error show the sign-in screen as a sheet.
@@ -309,6 +310,7 @@
         selectedTab = .nowPlaying
         return debugLog("screen hook: showing \(name)")
       case "albums": view = AnyView(WatchAlbumsListView())
+      case "recent": view = AnyView(WatchRecentAlbumsView())
       case "playlists": view = AnyView(WatchPlaylistsListView())
       case "artists": view = AnyView(WatchArtistsListView())
       case "album":
@@ -330,11 +332,14 @@
         }
         view = AnyView(WatchPlaylistDetailView(playlist: playlist))
       case "artist":
-        // The artist with the most albums, so the album list has rows.
+        // That artist, else the one with the most albums, so the album list
+        // has rows; from the cached list first, so it opens offline too.
+        let id = ProcessInfo.processInfo.environment["FLO_DEBUG_SCREEN_ID"]
+        let cached = await albumViewModel.loadedOrCached(albumViewModel.artists, .artists)
+        let artists = cached.isEmpty ? (try? await LibraryAPI.getArtists()) ?? [] : cached
         guard
-          let artist = try? await LibraryAPI.getArtists().max(by: {
-            $0.albumCount < $1.albumCount
-          })
+          let artist = id.flatMap({ id in artists.first { $0.id == id } })
+            ?? artists.max(by: { $0.albumCount < $1.albumCount })
         else {
           return debugLog("screen hook: no artists")
         }
@@ -407,5 +412,61 @@
         server: (0..<counts[0]).map { "new-\($0)" },
         here: Set((0..<counts[1]).map { "gone-\($0)" }))
     }()
+  }
+
+  extension WatchArtistDetailView {
+    /// Once per launch: the screen hook pushes the screen again after the
+    /// player took over.
+    @MainActor private static var debugPlayed = false
+
+    /// FLO_DEBUG_ARTIST_PLAY=<i> taps that top song row once the list is
+    /// there and logs what the queue starts with.
+    func runDebugPlay() async {
+      guard
+        let index = ProcessInfo.processInfo.environment["FLO_DEBUG_ARTIST_PLAY"].flatMap(Int.init),
+        !Self.debugPlayed
+      else { return }
+      for _ in 0..<20 where listedTopSongs == nil {
+        try? await Task.sleep(for: .seconds(1))
+      }
+      guard !Task.isCancelled else { return }
+      guard let songs = listedTopSongs, songs.indices.contains(index) else {
+        return debugLog("artist play hook: no top song \(index)")
+      }
+      Self.debugPlayed = true
+      play(songs, from: index)
+      debugLog(
+        "artist play hook: \(playerViewModel.nowPlaying?.title ?? "nothing"), "
+          + "\(playerViewModel.queue.count) queued from \(songs.map(\.title))")
+    }
+  }
+
+  extension WatchSearchView {
+    /// FLO_DEBUG_SEARCH_TAP=<i>|clear taps that recent query or Clear two
+    /// seconds in; FLO_DEBUG_SEARCH_OPEN=1 then opens the top result as its
+    /// tap does (use a query whose top result is an artist or album: a song
+    /// plays).
+    func runDebugTaps() async {
+      let environment = ProcessInfo.processInfo.environment
+      try? await Task.sleep(for: .seconds(2))
+      if environment["FLO_DEBUG_SEARCH_TAP"] == "clear" {
+        storedRecents = ""
+        debugLog("search tap hook: cleared")
+      } else if let index = environment["FLO_DEBUG_SEARCH_TAP"].flatMap(Int.init),
+        recents.indices.contains(index)
+      {
+        query = recents[index]
+        debugLog("search tap hook: \(query)")
+      }
+      guard environment["FLO_DEBUG_SEARCH_OPEN"] == "1" else { return }
+      for _ in 0..<20 where found?.top == nil {
+        try? await Task.sleep(for: .milliseconds(500))
+      }
+      guard !Task.isCancelled, let top = found?.top else {
+        return debugLog("search open hook: no top result")
+      }
+      open(top)
+      debugLog("search open hook: opened \(top.title), recents \(recents)")
+    }
   }
 #endif

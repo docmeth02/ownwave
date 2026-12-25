@@ -26,7 +26,11 @@ enum TourStep: CaseIterable {
   @MainActor var text: String {
     switch self {
     case .play:
-      "One tap starts a smart mix built from your listening history. Siri, the Action button and the watch start the same mix."
+      // Only an iPhone has the Action button and a watch beside it.
+      "It starts a smart mix built from your listening history. "
+        + (WatchLink.isSupported
+          ? "Siri, the Action button and the watch start the same mix."
+          : "Siri and Shortcuts start the same mix.")
     case .rate:
       "One star keeps a song out of every mix. Five stars brings it up more often."
     case .why: "Each song in a smart mix shows why it was picked."

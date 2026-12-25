@@ -390,6 +390,8 @@ import Foundation
     URLCache.shared.removeAllCachedResponses()
     CoverArtCacheManager.shared.clearCache()
     RequestLog.shared.clear()
+    // The recent searches name what this account looked for.
+    UserDefaults.standard.removeObject(forKey: LibrarySearch.recentsKey)
     // After the clear, which drops this account's requests.
     for failure in notRemoved { RequestLog.shared.note("logout: not removed, \(failure)") }
 

@@ -96,14 +96,17 @@ struct RemoteQueue: Equatable {
     var id: String { queue.changed }
     var song: Song { queue.songs[queue.currentIndex] }
 
-    /// Without listening time, which the server does not keep.
+    /// The server keeps no listening time, so the position stands in for
+    /// it: a song heard up to there counts once across both devices. One
+    /// only seeked to there is taken as heard too.
     var snapshot: QueueSnapshot {
       QueueSnapshot(
         entries: queue.songs.map {
           QueueEntry(song: $0, contextName: "Continue from \(device)", isFromPlaylist: false)
         },
-        activeIndex: queue.currentIndex, position: queue.position, qualified: false, listened: 0,
-        playbackMode: PlaybackMode.defaultPlayback)
+        activeIndex: queue.currentIndex, position: queue.position,
+        qualified: PlayerViewModel.qualifies(listened: queue.position, duration: song.duration),
+        listened: queue.position, playbackMode: PlaybackMode.defaultPlayback)
     }
   }
 

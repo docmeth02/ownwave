@@ -315,7 +315,7 @@ import Combine
   }
 
   private func observeReachability() {
-    controller?.reachability
+    ConnectivityMonitor.shared.canReachServerChanges
       .dropFirst()
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in self?.updateEnabled() }

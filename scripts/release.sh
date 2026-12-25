@@ -17,9 +17,8 @@ dry_run=false
 
 cd "$(dirname "$0")/.."
 project=Ownwave.xcodeproj/project.pbxproj
-simulator=3072226E-5E69-4D8E-AF44-939E882778ED
-# The engine tests compile the shared sources for iOS.
-iphone_simulator=F0BB9960-F357-4197-95D5-F2B95B2C611C
+# shellcheck source=scripts/simulators.sh
+source scripts/simulators.sh
 
 fail() { echo "release: $*" >&2; exit 1; }
 

@@ -28,8 +28,8 @@ enum AppPlatform {
     /// Cover tiles are 36 to 100 points at 2x, so 200 px is the largest the
     /// watch shows.
     static let coverArtSize = 200
-    /// Recently Played on the watch's Home.
-    static let recentAlbumCount = 4
+    /// Home shows the first four, Recently Played's See all the rest.
+    static let recentAlbumCount = 12
     /// The largest stream cache Settings offers; the downloads need the room.
     static let largestStreamCache: Int64 = 1_073_741_824
     /// The watch's streaming limit applies on every network.

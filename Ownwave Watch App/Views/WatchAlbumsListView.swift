@@ -37,8 +37,8 @@ struct WatchAlbumsListView: View {
 }
 
 /// Albums two to a list row, each its cover with the name and artist under
-/// it.
-private struct AlbumGrid: View {
+/// it: the Albums list and Recently Played's See all.
+struct AlbumGrid: View {
   let albums: [Album]
   @Binding var menu: MenuTarget?
   let open: (Album) -> Void

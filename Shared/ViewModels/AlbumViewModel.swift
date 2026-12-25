@@ -133,26 +133,32 @@ class AlbumViewModel: ObservableObject {
     }
   }
 
-  /// `local`, then as the server's list what `merge` makes of it with the
-  /// server's answer. The request runs to its end when the screen leaves,
-  /// so a playlist's download positions are still written. Without the
-  /// server the downloaded songs stay; with none of those and the server
-  /// last known to be away, it is probed first and asked only if it
+  /// The downloaded songs of `local` that play now, then as the server's
+  /// list what `merge` makes of all of them with the server's answer. The
+  /// request runs to its end when the screen leaves, so a playlist's
+  /// download positions are still written. Without the server the songs
+  /// here stay, and a row whose file is gone, as after a restore that left
+  /// the downloads out, is not among them; with none of those and the
+  /// server last known to be away, it is probed first and asked only if it
   /// answers, since the request would otherwise wait out its timeout.
   private static func downloadedThenServer(
     _ local: [Song], merge: @escaping @MainActor ([Song]) async throws -> [Song]
   ) -> AsyncStream<CollectionSongs.List> {
     AsyncStream { continuation in
-      continuation.yield((local, false))
+      let here = DownloadStore.playableNow(local)
+      continuation.yield((here, false))
       Task { @MainActor in
         let monitor = ConnectivityMonitor.shared
-        var canAsk = !local.isEmpty || monitor.canReachServer
+        var canAsk = !here.isEmpty || monitor.canReachServer
         if !canAsk { canAsk = await monitor.canStream(maxAge: 0) }
         guard canAsk else { return continuation.finish() }
         do {
           continuation.yield((try await merge(local), true))
         } catch {
           debugLog("collection songs failed: \(error)")
+          // The first list may have trusted a verdict this request has
+          // corrected since: without the server only the songs here stay.
+          continuation.yield((DownloadStore.playableNow(local), false))
         }
         continuation.finish()
       }

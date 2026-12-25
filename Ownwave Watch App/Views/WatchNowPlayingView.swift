@@ -68,7 +68,7 @@ struct WatchNowPlayingView: View {
     ) {
       // The song the dialog was opened for, even if playback moved on.
       Button("Boost") { ratings.set(RatingStore.boost, playbackID: ratingTarget) }
-      Button("Avoid in Smart Shuffle", role: .destructive) {
+      Button("Avoid in Smart Mixes", role: .destructive) {
         ratings.set(RatingStore.avoid, playbackID: ratingTarget)
       }
       if ratingTargetRating > 0 {

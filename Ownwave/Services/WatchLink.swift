@@ -149,6 +149,7 @@ import WatchConnectivity
         defaults.publisher(for: \.normalizeVolume, options: .new).map { _ in }
           .eraseToAnyPublisher(),
         defaults.publisher(for: \.volumeBoost, options: .new).map { _ in }.eraseToAnyPublisher(),
+        defaults.publisher(for: \.normalizeMode, options: .new).map { _ in }.eraseToAnyPublisher(),
       ]
     settingsChanges = Publishers.MergeMany(writes)
       .receive(on: DispatchQueue.main)
@@ -173,6 +174,7 @@ import WatchConnectivity
       syncSmartPlaylists: UserDefaultsManager.syncPlaylists,
       normalizeVolume: UserDefaultsManager.normalizeVolume,
       volumeBoost: UserDefaultsManager.volumeBoost,
+      normalizeMode: UserDefaultsManager.normalizeMode.rawValue,
       sending: Self.songs(of: sends))
     do {
       try session.updateApplicationContext(Link.encode(phone))

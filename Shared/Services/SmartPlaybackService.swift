@@ -568,18 +568,26 @@ final class SmartPlaybackService {
   /// viewContext-backed reads, so this hops to the main actor.
   func offlinePlayableSongs() async -> [Song] {
     await MainActor.run {
-      let downloaded = CoreDataManager.shared.getRecordsByEntity(entity: SongEntity.self)
-        .map(Song.init)
-
-      var seen = Set<String>()
-      var pool: [Song] = []
-      for song in downloaded + StreamCacheManager.shared.getCachedSongs() {
-        let key = song.playbackID
-        guard !key.isEmpty, seen.insert(key).inserted else { continue }
-        pool.append(song)
-      }
-      return pool
+      Self.offlinePool(
+        rows: CoreDataManager.shared.getRecordsByEntity(entity: SongEntity.self),
+        cached: StreamCacheManager.shared.getCachedSongs())
     }
+  }
+
+  /// The download `rows` whose file is here (under `root`), then the
+  /// `cached` songs, each song once. A row whose file is gone, as after a
+  /// restore that left the downloads out, would fail to play.
+  static func offlinePool(
+    rows: [SongEntity], cached: [Song], in root: URL = LocalFileManager.shared.documentsDirectory
+  ) -> [Song] {
+    var seen = Set<String>()
+    var pool: [Song] = []
+    for song in rows.withFiles(in: root).map(Song.init) + cached {
+      let key = song.playbackID
+      guard !key.isEmpty, seen.insert(key).inserted else { continue }
+      pool.append(song)
+    }
+    return pool
   }
 
   // MARK: - Normalization

@@ -77,6 +77,17 @@ final class QueueSyncTests: XCTestCase {
     if case .none(let reason) = decision { reason } else { nil }
   }
 
+  func testAnOfferCountsItsPositionAsListened() throws {
+    // The fixture's songs run 200 s, so a play counts from 100 s.
+    guard case .offer(let early) = decide(remote(["a"], position: 60)),
+      case .offer(let late) = decide(remote(["a"], position: 133))
+    else { return XCTFail("no offer") }
+    XCTAssertEqual(early.snapshot.listened, 60)
+    XCTAssertFalse(early.snapshot.qualified)
+    XCTAssertEqual(late.snapshot.listened, 133)
+    XCTAssertTrue(late.snapshot.qualified)
+  }
+
   func testOfferRules() throws {
     guard case .offer(let offer) = decide(remote(["a", "b"], at: 1)) else {
       return XCTFail("no offer")
@@ -85,8 +96,6 @@ final class QueueSyncTests: XCTestCase {
     XCTAssertEqual(offer.song.id, "b")
     XCTAssertEqual(offer.snapshot.activeIndex, 1)
     XCTAssertEqual(offer.snapshot.entries.first?.contextName, "Continue from Apple Watch")
-    XCTAssertEqual(offer.snapshot.listened, 0)
-    XCTAssertFalse(offer.snapshot.qualified)
     XCTAssertEqual(offer.snapshot.playbackMode, PlaybackMode.defaultPlayback)
 
     XCTAssertEqual(reason(decide(remote(["a"]), playing: true)), .playing)

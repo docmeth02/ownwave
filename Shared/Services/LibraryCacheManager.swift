@@ -13,7 +13,7 @@ class LibraryCacheManager {
     case albums, artists, playlists, starredSongs, starredCollections, songs, ratedSongs,
       ratedAlbums, ratedArtists
     case songsStamp = "songs.stamp"
-    /// The songs' track gains by id (Loudness).
+    /// The songs' track and album gains by id (Loudness.Table).
     case songGains = "songs.gains"
   }
 

@@ -176,6 +176,8 @@ enum Link {
     var normalizeVolume: Bool? = nil
     /// "Volume boost" in dB; nil from a phone before build 61.
     var volumeBoost: Int? = nil
+    /// "Normalize by", a `Loudness.Mode`; nil from a phone before it.
+    var normalizeMode: String? = nil
     /// The songs of each album the phone is sending; an album it gave up on
     /// drops out.
     var sending: [String: Int] = [:]

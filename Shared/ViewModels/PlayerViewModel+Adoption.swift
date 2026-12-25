@@ -36,6 +36,9 @@ struct QueueSnapshot: Codable, Equatable {
   var qualified: Bool
   var listened: Double
   var playbackMode: String
+  /// The queue plays in another order than its albums': shuffled in the
+  /// player or started shuffled. Nil from a device before "Normalize by".
+  var shuffled: Bool? = nil
 
   /// The snapshot with the entries after the current one cut from the end
   /// until it encodes to at most `budgetBytes`; nil when not even the songs
@@ -96,7 +99,7 @@ extension PlayerViewModel {
       entries: queue[activeQueueIdx...].map(QueueEntry.init), activeIndex: 0,
       position: currentPosition, qualified: songProgress.hasQualified,
       listened: songProgress.secondsListened,
-      playbackMode: playbackMode
+      playbackMode: playbackMode, shuffled: isShuffling || startedShuffled
     ).trimmed(toFit: budgetBytes)
   }
 
@@ -139,7 +142,8 @@ extension PlayerViewModel {
     }
     guard environment.queueStore().store(order: entities) else { return false }
     userStarts += 1
-    replaceQueue(entities, at: snapshot.activeIndex)
+    // Flattened, a shuffled queue's order is still not its albums'.
+    replaceQueue(entities, at: snapshot.activeIndex, startedShuffled: snapshot.shuffled ?? false)
     let modes = [PlaybackMode.defaultPlayback, PlaybackMode.repeatAlbum, PlaybackMode.repeatOnce]
     setPlaybackMode(
       modes.contains(snapshot.playbackMode) ? snapshot.playbackMode : PlaybackMode.defaultPlayback)

@@ -23,6 +23,16 @@ final class ConnectivityMonitor: ObservableObject, @unchecked Sendable {
   /// Online and the server answers. Read on the main thread, like its parts.
   var canReachServer: Bool { isOnline && isServerReachable }
 
+  /// `canReachServer` now and at each change of it. Its parts are published
+  /// at every probe, so whatever observes the monitor itself is redrawn
+  /// with each one. One instance, so a view's `onReceive` keeps its
+  /// subscription across redraws. Main thread.
+  private(set) lazy var canReachServerChanges: AnyPublisher<Bool, Never> =
+    $isOnline.combineLatest($isServerReachable)
+    .map { $0 && $1 }
+    .removeDuplicates()
+    .eraseToAnyPublisher()
+
   private let session: URLSession = {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.timeoutIntervalForRequest = 10

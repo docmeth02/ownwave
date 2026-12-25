@@ -98,11 +98,60 @@ extension LibrarySearch {
       .element
   }
 
+  /// The results of one query and the best of them, as a Search screen
+  /// shows them; `query` is the one typed.
+  struct Found {
+    let query: String
+    let results: Results
+    let top: MenuTarget?
+  }
+
+  /// What a Search screen shows for `query`, from a task that typing
+  /// restarts: only a query left alone for a moment is searched, so no scan
+  /// runs for every keystroke, and the scan runs off the main thread. Nil
+  /// for a blank query; throws `CancellationError` once the task was
+  /// restarted, so an older query never replaces a newer one's results.
+  /// The top result is picked on the main actor, where pins are read.
+  @MainActor static func found(
+    _ query: String, artists: [Artist], albums: [Album], playlists: [Playlist], songs: [Song],
+    limits: Limits, isPinned: (MenuTarget) -> Bool
+  ) async throws -> Found? {
+    try await Task.sleep(for: .milliseconds(250))
+    let results = await Task.detached {
+      search(
+        query, artists: artists, albums: albums, playlists: playlists, songs: songs,
+        limits: limits)
+    }.value
+    try Task.checkCancellation()
+    return results.map {
+      Found(query: query, results: $0, top: topResult(query, in: $0, isPinned: isPinned))
+    }
+  }
+
   /// `targets` with the pinned ones first, each part in its order.
   static func pinnedFirst(
     _ targets: [MenuTarget], isPinned: (MenuTarget) -> Bool
   ) -> [MenuTarget] {
     targets.filter(isPinned) + targets.filter { !isPinned($0) }
+  }
+}
+
+/// The queries a Search screen remembers, newest first. Each app keeps its
+/// own under `recentsKey` in its standard defaults, one query per line.
+extension LibrarySearch {
+  static let recentsKey = "recentSearches"
+
+  static func recents(_ stored: String) -> [String] {
+    stored.split(separator: "\n").map(String.init)
+  }
+
+  /// `stored` with `query`, trimmed, at the front and its other spellings
+  /// in case gone, at most `limit` queries; a blank query changes nothing.
+  static func remembering(_ query: String, in stored: String, limit: Int) -> String {
+    let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return stored }
+    let others = recents(stored).filter { $0.caseInsensitiveCompare(query) != .orderedSame }
+    return ([query] + others).prefix(limit).joined(separator: "\n")
   }
 }
 

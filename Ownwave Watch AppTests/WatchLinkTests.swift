@@ -76,13 +76,13 @@ final class WatchLinkTests: XCTestCase {
       share: true, streamingBitRate: "160", downloadBitRate: "0", keepPlaying: false,
       downloadOverCellular: true, mixVariety: "balanced", showMixReasons: true, handoff: true,
       syncQueue: false, syncSmartPlaylists: true, normalizeVolume: true, volumeBoost: 3,
-      sending: ["a1": 9])
+      normalizeMode: "album", sending: ["a1": 9])
     XCTAssertEqual(
       try keys(of: phone),
       [
         "share", "streamingBitRate", "downloadBitRate", "keepPlaying", "downloadOverCellular",
         "mixVariety", "showMixReasons", "handoff", "syncQueue", "syncSmartPlaylists",
-        "normalizeVolume", "volumeBoost", "sending",
+        "normalizeVolume", "volumeBoost", "normalizeMode", "sending",
       ])
 
     var watch = Link.WatchState()
@@ -129,11 +129,13 @@ final class WatchLinkTests: XCTestCase {
     XCTAssertNil(phone.syncSmartPlaylists)
     XCTAssertNil(phone.normalizeVolume)
     XCTAssertNil(phone.volumeBoost)
+    XCTAssertNil(phone.normalizeMode)
 
     var newer = phone
     newer.showMixReasons = false
     newer.normalizeVolume = true
     newer.volumeBoost = 6
+    newer.normalizeMode = Loudness.Mode.song.rawValue
     XCTAssertEqual(Link.decode(Link.PhoneState.self, from: Link.encode(newer)), newer)
   }
 

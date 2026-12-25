@@ -30,9 +30,10 @@ import WidgetKit
     let song = player.$activeQueueIdx.combineLatest(player.$queue)
       .map { index, queue in queue.indices.contains(index) ? queue[index].id : nil }
       .removeDuplicates()
-    // A new song may change the albums played last; that list comes back
-    // through recentAlbums. It is read before the first publish, which would
-    // otherwise save an empty list over the widgets' and remove its covers.
+    // A new song may change the albums played last; the app model reads
+    // that list again and it comes back through recentAlbums. It is read
+    // before the first publish, which would otherwise save an empty list
+    // over the widgets' and remove its covers.
     Task { [weak self] in
       await app.albums.loadRecentAlbums()
       self?.changes = song.combineLatest(app.albums.$recentAlbums, app.auth.$isLoggedIn)
@@ -63,10 +64,7 @@ import WidgetKit
     let app = AppModel.shared
     generation += 1
     let generation = generation
-    if songId != lastSongId {
-      lastSongId = songId
-      if songId != nil { Task { await app.albums.loadRecentAlbums() } }
-    }
+    lastSongId = songId
     guard app.auth.isLoggedIn else { return clear() }
 
     var snapshot = WidgetSnapshot(signedIn: true)

@@ -6,8 +6,9 @@
 import AVKit
 import SwiftUI
 
-/// The system's AirPlay button on the header's round glass; a tap opens the
-/// system's list of speakers and TVs.
+/// The system's AirPlay button on a round glass, in Now Playing's header and
+/// on a wide Home's title row; a tap opens the system's list of speakers and
+/// TVs.
 struct RoutePicker: View {
   @Environment(\.palette) private var palette
 

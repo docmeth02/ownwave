@@ -514,4 +514,45 @@ final class DownloadSessionTests: XCTestCase {
     let paths = ["Media/al/m1.mp3", "Media/al/m2.mp3", "Media/pl/m1.mp3", "Media/gone/m3.mp3"]
     XCTAssertEqual(DownloadStore.existing(paths, in: root), ["Media/al/m1.mp3"])
   }
+
+  /// Without the server a downloaded playlist lists only the songs that
+  /// play here, a song it holds twice at both places or at neither; with
+  /// the server every song stays.
+  func testOfflineADownloadListsOnlyTheSongsThatPlayHere() {
+    let rows = DownloadStore.ordered(
+      ["a", "b", "c"].map { song("pl:p:\($0)", mediaFileId: $0) }, by: ["b", "a", "b", "c"])
+    XCTAssertEqual(
+      DownloadStore.playableNow(rows, serverReachable: false, local: ["a", "c"])
+        .map(\.mediaFileId), ["a", "c"])
+    XCTAssertEqual(
+      DownloadStore.playableNow(rows, serverReachable: false, local: ["b"]).map(\.mediaFileId),
+      ["b", "b"])
+    XCTAssertEqual(
+      DownloadStore.playableNow(rows, serverReachable: true, local: []).map(\.mediaFileId),
+      ["b", "a", "b", "c"])
+  }
+
+  /// The offline mix and artist play pick from the downloads whose file is
+  /// here and the stream cache: a row left without its file, as after a
+  /// restore that kept the rows but not the files, is no song to pick
+  /// unless the cache holds it.
+  func testTheOfflinePoolLeavesOutADownloadWithoutItsFile() throws {
+    let root = try makeTemporaryFolder()
+    let album = root.appendingPathComponent("Media/al")
+    try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+    try Data("x".utf8).write(to: album.appendingPathComponent("m1.mp3"))
+
+    let context = CoreDataManager.inMemoryContainer().viewContext
+    let rows = ["m1", "m2", "m3"].map { id in
+      let row = SongEntity(context: context)
+      row.id = id
+      row.albumId = "al"
+      row.mediaFileId = id
+      row.fileURL = "Media/al/\(id).mp3"
+      return row
+    }
+    let pool = SmartPlaybackService.offlinePool(
+      rows: rows, cached: [song("m3", mediaFileId: "m3")], in: root)
+    XCTAssertEqual(pool.map(\.playbackID), ["m1", "m3"])
+  }
 }

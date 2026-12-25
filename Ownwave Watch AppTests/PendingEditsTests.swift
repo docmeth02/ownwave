@@ -47,7 +47,7 @@ final class PendingEditsTests: XCTestCase {
     let server = FakeServer()
     let (edits, settled) = makeEdits(server, defaults: defaults)
     edits.set(5, id: "s1")
-    await settle()
+    await settle { !server.sent.isEmpty }
     server.sent[0].answer(.success(()))
     await settle()
 
@@ -61,7 +61,7 @@ final class PendingEditsTests: XCTestCase {
     let server = FakeServer()
     let (edits, settled) = makeEdits(server, defaults: makeDefaults())
     edits.set(3, id: "gone")
-    await settle()
+    await settle { !server.sent.isEmpty }
     server.sent[0].answer(.failure(SubsonicError(code: 70, message: "not found")))
     await settle()
 
@@ -73,7 +73,7 @@ final class PendingEditsTests: XCTestCase {
     let server = FakeServer()
     let (edits, settled) = makeEdits(server, defaults: makeDefaults())
     edits.set(2, id: "s1")
-    await settle()
+    await settle { !server.sent.isEmpty }
     server.sent[0].answer(.failure(URLError(.notConnectedToInternet)))
     await settle()
 
@@ -89,12 +89,12 @@ final class PendingEditsTests: XCTestCase {
     let (edits, settled) = makeEdits(server, defaults: makeDefaults())
     edits.set(1, id: "s1")
     edits.set(4, id: "s1")
-    await settle()
+    await settle { !server.sent.isEmpty }
     // The first is still under way; the second waits for it.
     XCTAssertEqual(server.sent.count, 1)
 
     server.sent[0].answer(.success(()))
-    await settle()
+    await settle { server.sent.count > 1 }
     XCTAssertEqual(edits["s1"], 4)
     XCTAssertEqual(server.sent.map(\.value), [1, 4])
     XCTAssertFalse(edits.isIdle)
@@ -110,7 +110,7 @@ final class PendingEditsTests: XCTestCase {
     let (edits, settled) = makeEdits(server, defaults: makeDefaults())
     edits.set(5, id: "s1")
     edits.forgetAccount()
-    await settle()
+    await settle { !server.sent.isEmpty }
     server.sent[0].answer(.success(()))
     await settle()
 

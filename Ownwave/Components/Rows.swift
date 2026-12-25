@@ -83,6 +83,19 @@ extension ItemRow where Subtitle == Text?, Trailing == EmptyView {
   }
 }
 
+/// The trailing mark of a pinned row, in the Library and Search.
+struct PinMark: View {
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    Image(systemName: "pin.fill")
+      .font(.system(size: 15, weight: .semibold))
+      .foregroundStyle(palette.accent)
+      .padding(.trailing, 4)
+      .accessibilityLabel("Pinned")
+  }
+}
+
 /// A song with its cover, and the artist under it unless `subtitle` says
 /// otherwise; its marks before what trails it.
 struct SongRow<Trailing: View>: View {

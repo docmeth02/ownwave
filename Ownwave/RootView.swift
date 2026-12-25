@@ -125,6 +125,8 @@ struct AppTabs: View {
   @EnvironmentObject var app: AppModel
   @EnvironmentObject var scene: SceneModel
   @EnvironmentObject var albums: AlbumViewModel
+  // The sidebar lists the pinned playlists first.
+  @EnvironmentObject private var pins: PinStore
   @ObservedObject private var handoff = WatchLink.shared.handoff
   @Environment(\.palette) private var palette
   @Environment(\.horizontalSizeClass) private var sizeClass
@@ -137,13 +139,27 @@ struct AppTabs: View {
   @AppStorage(PlaylistOrder.storageKey) private var playlistOrder = PlaylistOrder.initial
   // The last sort, so a redraw sorts again only when the list or order changed.
   @State private var playlistSort = SortMemo<PlaylistOrder>()
+  // The mini player joins a turn after the tabs appear. Tabs that a window
+  // already on screen adds with an accessory in place, as after a sign-in,
+  // leave the tab in front without the inset of the bar at the top until the
+  // sidebar is toggled (iPadOS 27.2).
+  @State private var showsMiniPlayer = false
+  /// Set by a search request from the Albums list until Search, which may
+  /// not be built yet, takes its Albums chip.
+  @State private var searchOpensOnAlbums = false
 
   /// Sidebar and sections; the size class, not the device, decides.
   var isRegular: Bool { sizeClass == .regular }
 
-  /// The sidebar's playlists, in the order the Library lists them.
+  /// The sidebar's playlists: the pinned ones, then the others, each in the
+  /// order the Library lists them.
   private var playlists: [Playlist] {
-    isRegular ? playlistSort.sorted(albums.playlists, by: playlistOrder) : []
+    guard isRegular else { return [] }
+    let sorted = playlistSort.sorted(albums.playlists, by: playlistOrder)
+    let pinned = pins.pinned(.playlist)
+    return pinned.isEmpty
+      ? sorted
+      : sorted.filter { pinned.contains($0.id) } + sorted.filter { !pinned.contains($0.id) }
   }
 
   /// `tab` as the shell in use has it. Until `adapt` or a playlist's removal
@@ -191,7 +207,7 @@ struct AppTabs: View {
       }
       .hidden(!isRegular)
       Tab("Search", systemImage: "magnifyingglass", value: .search, role: Self.searchRole) {
-        stack(.search) { SearchView() }
+        stack(.search) { SearchView(opensOnAlbums: $searchOpensOnAlbums) }
       }
       Tab("Taste", systemImage: "slider.horizontal.3", value: .taste) {
         stack(.taste) { TasteView() }
@@ -219,7 +235,12 @@ struct AppTabs: View {
     .environment(\.openLibrary, EnvironmentAction(openLibrary))
     .environment(\.openSettings, EnvironmentAction(openSettings))
     .tabBarMinimizeBehavior(.onScrollDown)
-    .tabViewBottomAccessory { MiniPlayer() }
+    .miniPlayer(isEnabled: showsMiniPlayer)
+    .task {
+      // The task's first turn is still too early.
+      await Task.yield()
+      showsMiniPlayer = true
+    }
     .tourOverlay(tourStep)
     .fullScreenCover(isPresented: $scene.isNowPlayingPresented) {
       // A Mac presents the cover without the window's objects.
@@ -237,9 +258,10 @@ struct AppTabs: View {
     .onChange(of: albums.playlists.map(\.id)) { leaveRemovedPlaylist($1) }
     .onReceive(scene.requests) { request in
       switch request {
-      case .search:
+      case .search(let albums):
         // As Settings: an open editor or Add to Playlist keeps its draft.
         guard scene.takeOver() else { return }
+        if albums { searchOpensOnAlbums = true }
         show(.search)
       case .settings: openSettings()
       }
@@ -484,6 +506,18 @@ struct AppTabs: View {
       }
     }
     .containerBackground(palette.background, for: .navigation)
+  }
+}
+
+extension View {
+  /// The mini player as the tab bar's accessory, while `isEnabled`. iOS 26.0
+  /// cannot hold it back and shows it from the start.
+  @ViewBuilder fileprivate func miniPlayer(isEnabled: Bool) -> some View {
+    if #available(iOS 26.1, *) {
+      tabViewBottomAccessory(isEnabled: isEnabled) { MiniPlayer() }
+    } else {
+      tabViewBottomAccessory { MiniPlayer() }
+    }
   }
 }
 

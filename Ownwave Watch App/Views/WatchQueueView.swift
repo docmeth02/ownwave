@@ -66,7 +66,7 @@ struct WatchQueueView: View {
           if upNext.isEmpty {
             Text(
               UserDefaultsManager.keepPlaying
-                ? "Nothing up next. Keep Playing will continue with Smart Shuffle."
+                ? "Nothing up next. Keep Playing will continue with a Smart Mix."
                 : "Nothing up next."
             )
             .font(.meta)

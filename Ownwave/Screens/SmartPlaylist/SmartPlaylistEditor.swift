@@ -40,7 +40,8 @@ struct SmartPlaylistEditor: View {
 
   @EnvironmentObject private var scene: SceneModel
   @EnvironmentObject private var albums: AlbumViewModel
-  @ObservedObject private var connectivity = ConnectivityMonitor.shared
+  // Follows its changes only: the monitor itself publishes every probe.
+  @State private var canReachServer = ConnectivityMonitor.shared.canReachServer
   @Environment(\.palette) private var palette
   @Environment(\.contentWidth) private var width
   private let original: Draft
@@ -63,7 +64,7 @@ struct SmartPlaylistEditor: View {
 
   /// Why Save is off, said under the form.
   private var saveHint: String? {
-    if !connectivity.canReachServer { return .notAvailableOffline }
+    if !canReachServer { return .notAvailableOffline }
     if tree.match.nodes.isEmpty { return "Add a rule to save." }
     if !tree.isComplete { return "Fill in every rule to save." }
     if name.trimmed.isEmpty { return SaveHint.needsName }
@@ -106,6 +107,7 @@ struct SmartPlaylistEditor: View {
       case .value(let id): ValuePicker(tree: $tree, ruleId: id, names: names)
       }
     }
+    .onReceive(ConnectivityMonitor.shared.canReachServerChanges) { canReachServer = $0 }
     .task {
       if original.playlist == nil { isNameFocused = true }
     }

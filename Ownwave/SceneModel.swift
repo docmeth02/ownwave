@@ -34,11 +34,15 @@ final class SceneModel: ObservableObject {
     didSet { if tour == nil, Self.touring === self { Self.touring = nil } }
   }
 
-  /// The keyboard's Search and Settings, which the window's tabs carry out.
+  /// The keyboard's Search and Settings, and the Albums list's search
+  /// button, which the window's tabs carry out.
   let requests = PassthroughSubject<Request, Never>()
 
   enum Request {
-    case search, settings
+    /// Search with its field ready for typing; `albums` picks its Albums
+    /// chip.
+    case search(albums: Bool)
+    case settings
   }
 
   enum PlaylistEditing: Identifiable {

@@ -105,4 +105,55 @@ final class LibrarySearchTests: XCTestCase {
     XCTAssertNil(search("", artists: artists))
     XCTAssertNil(search("   ", artists: artists))
   }
+
+  /// What a Search screen shows: the results with their top one, nil for a
+  /// blank query.
+  @MainActor func testATypedQueryIsFoundWithItsTopResult() async throws {
+    let artists = [try artist("1", "Björk")]
+    let found = try await LibrarySearch.found(
+      "bjork ", artists: artists, albums: [], playlists: [], songs: [], limits: .watch
+    ) { _ in false }
+    XCTAssertEqual(found?.query, "bjork ")
+    XCTAssertEqual(found?.results.artists.map(\.id), ["1"])
+    XCTAssertEqual(found?.top?.id, MenuTarget.artist(artists[0]).id)
+    let blank = try await LibrarySearch.found(
+      " ", artists: artists, albums: [], playlists: [], songs: [], limits: .watch
+    ) { _ in false }
+    XCTAssertNil(blank)
+  }
+
+  /// Typing on restarts the search, which then shows nothing of its query.
+  @MainActor func testARestartedSearchThrowsInsteadOfShowingItsResults() async throws {
+    let artists = [try artist("1", "Björk")]
+    let search = Task { @MainActor in
+      try await LibrarySearch.found(
+        "bjork", artists: artists, albums: [], playlists: [], songs: [], limits: .watch
+      ) { _ in false }
+    }
+    search.cancel()
+    do {
+      _ = try await search.value
+      XCTFail("A restarted search returned results")
+    } catch {
+      XCTAssertTrue(error is CancellationError)
+    }
+  }
+
+  func testARememberedQueryGoesToTheFrontTrimmedAndReplacesItsOtherCase() {
+    let stored = "Metal\nbjörk\nAC/DC"
+    let remembered = LibrarySearch.remembering("  Björk ", in: stored, limit: 8)
+    XCTAssertEqual(remembered, "Björk\nMetal\nAC/DC")
+    XCTAssertEqual(LibrarySearch.recents(remembered), ["Björk", "Metal", "AC/DC"])
+  }
+
+  func testRememberedQueriesAreCappedOldestFirst() {
+    let stored = "c\nb\na"
+    XCTAssertEqual(LibrarySearch.remembering("d", in: stored, limit: 3), "d\nc\nb")
+  }
+
+  func testABlankQueryIsNotRemembered() {
+    XCTAssertEqual(LibrarySearch.remembering(" \n ", in: "a\nb", limit: 6), "a\nb")
+    XCTAssertEqual(LibrarySearch.remembering("", in: "", limit: 6), "")
+    XCTAssertEqual(LibrarySearch.recents(""), [])
+  }
 }

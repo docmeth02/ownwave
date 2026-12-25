@@ -22,7 +22,8 @@ struct HomeView: View {
 
   @ObservedObject private var radios = AppModel.shared.radios
   @ObservedObject private var queueSync = PlayQueueSync.shared
-  @ObservedObject private var connectivity = ConnectivityMonitor.shared
+  // Follows its changes only: the monitor itself publishes every probe.
+  @State private var canReachServer = ConnectivityMonitor.shared.canReachServer
   @AppStorage(PlaylistOrder.storageKey) private var playlistOrder = PlaylistOrder.initial
   // The albums newest first and the playlists in the Library's order,
   // sorted again only when a list or the order changes.
@@ -45,8 +46,9 @@ struct HomeView: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 26) {
-        // The sidebar beside the page shows the wordmark and opens Settings.
-        if barPlacement != .sidebar { header }
+        // The sidebar beside the page shows the wordmark and opens Settings,
+        // so the page keeps its title and AirPlay.
+        if barPlacement == .sidebar { titleRow } else { header }
         if StorageWarning.isShown { StorageWarning() }
         if isWide { cards } else { playCard }
         pinnedSection
@@ -68,7 +70,7 @@ struct HomeView: View {
     .task(
       id: [
         albumViewModel.albums.isEmpty, albumViewModel.artists.isEmpty,
-        albumViewModel.playlists.isEmpty, connectivity.canReachServer, isWide,
+        albumViewModel.playlists.isEmpty, canReachServer, isWide,
       ]
     ) {
       albumViewModel.fetch(.starredSongs, maxAge: ListState.reloadAfter)
@@ -79,12 +81,24 @@ struct HomeView: View {
         radios.fetchAllRadios()
       }
     }
+    .onReceive(ConnectivityMonitor.shared.canReachServerChanges) { canReachServer = $0 }
+  }
+
+  private var titleRow: some View {
+    HStack(spacing: 8) {
+      PageTitle("Home")
+      RoutePicker()
+    }
   }
 
   private var header: some View {
     HStack(spacing: 8) {
       Wordmark()
       Spacer()
+      // A phone has it in Now Playing only. In the scroll view, never in the
+      // tab bar's accessory: a UIKit view there costs the Library's section
+      // tabs the top bar's inset.
+      if isWide { RoutePicker() }
       if WatchLink.isSupported {
         NavigationLink(value: Route.watch) {
           Image(systemName: "applewatch")

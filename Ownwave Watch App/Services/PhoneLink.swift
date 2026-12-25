@@ -29,6 +29,7 @@ import WatchKit
   /// "Normalize volume" follows the iPhone's, as `syncQueueFollowsPhone`.
   @Published private(set) var normalizeVolumeFollowsPhone = false
   @Published private(set) var volumeBoostFollowsPhone = false
+  @Published private(set) var normalizeModeFollowsPhone = false
   /// Play on iPhone.
   let handoff = HandoffSender(to: .iPhone)
   /// Takes handoffs from the phone; set by WatchContentView, which owns the
@@ -157,6 +158,7 @@ import WatchKit
     syncPlaylistsFollowsPhone = false
     normalizeVolumeFollowsPhone = false
     volumeBoostFollowsPhone = false
+    normalizeModeFollowsPhone = false
     forgetSends()
   }
 
@@ -201,12 +203,19 @@ import WatchKit
       if let volumeBoost = phone.volumeBoost {
         UserDefaultsManager.volumeBoost = volumeBoost
       }
+      if let mode = phone.normalizeMode.flatMap(Loudness.Mode.init) {
+        UserDefaultsManager.normalizeMode = mode
+      }
     }
     UserDefaultsManager.settingsFollowPhone = phone.share
     syncQueueFollowsPhone = phone.share && phone.syncQueue != nil
     syncPlaylistsFollowsPhone = phone.share && phone.syncSmartPlaylists != nil
     normalizeVolumeFollowsPhone = phone.share && phone.normalizeVolume != nil
     volumeBoostFollowsPhone = phone.share && phone.volumeBoost != nil
+    // A mode a later iPhone names and this build does not know is not
+    // followed.
+    normalizeModeFollowsPhone =
+      phone.share && phone.normalizeMode.flatMap(Loudness.Mode.init) != nil
     canHandOff = phone.handoff == true
     sending = phone.sending
     recountIncoming()

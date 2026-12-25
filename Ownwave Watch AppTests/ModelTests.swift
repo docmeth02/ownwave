@@ -29,23 +29,27 @@ final class ModelTests: XCTestCase {
     XCTAssertNil(SubsonicError(status: "ok", error: nil))
   }
 
-  /// A song keeps the server's track gain through the library cache; a file
-  /// without the tag has none.
-  func testSongKeepsItsTrackGain() throws {
+  /// A song keeps the server's track and album gains through the library
+  /// cache; a file without the tags has none.
+  func testSongKeepsItsGains() throws {
     func song(_ gain: String) throws -> Song {
       let json =
         #"{"id":"m1","title":"T","artist":"A","albumId":"al","trackNumber":1,"discNumber":1,"#
         + #""bitRate":320,"sampleRate":44100,"suffix":"mp3","duration":200\#(gain)}"#
       return try JSONDecoder().decode(Song.self, from: Data(json.utf8))
     }
-    let tagged = try song(#","rgTrackGain":-10.43"#)
+    let tagged = try song(#","rgTrackGain":-10.43,"rgAlbumGain":-9.1"#)
     XCTAssertEqual(tagged.trackGain, -10.43)
+    XCTAssertEqual(tagged.albumGain, -9.1)
     let cached = try JSONDecoder().decode(Song.self, from: JSONEncoder().encode(tagged))
     XCTAssertEqual(cached.trackGain, -10.43)
+    XCTAssertEqual(cached.albumGain, -9.1)
     // The server sends a whole number without a fraction.
     XCTAssertEqual(try song(#","rgTrackGain":-13"#).trackGain, -13)
     XCTAssertNil(try song(#","rgTrackGain":null"#).trackGain)
     XCTAssertNil(try song("").trackGain)
+    XCTAssertNil(try song(#","rgAlbumGain":null"#).albumGain)
+    XCTAssertNil(try song("").albumGain)
   }
 
   /// A song is turned down to the reference level and never amplified; one
@@ -68,38 +72,144 @@ final class ModelTests: XCTestCase {
     XCTAssertEqual(
       Loudness.volume(gain: -60, boost: 6), Loudness.volume(gain: Loudness.lowestGain + 6))
 
-    func song(_ id: String, _ gain: Double?) -> Song {
+    func song(_ id: String, _ gain: Double?, album: Double? = nil) -> Song {
       var song = Song(
         id: id, title: id, albumId: "al", albumName: "", artist: "A", trackNumber: 1,
         discNumber: 1, bitRate: 320, sampleRate: 44100, suffix: "mp3", duration: 200,
         mediaFileId: "")
       song.trackGain = gain
+      song.albumGain = album
       return song
     }
-    let table = Loudness.Table([song("a", -12), song("b", -10), song("c", 2), song("d", nil)])
-    XCTAssertEqual(table.gains, ["a": -12, "b": -10, "c": 2])
+    func gain(_ dB: Double, _ source: Loudness.Gain.Source) -> Loudness.Gain {
+      Loudness.Gain(dB: dB, source: source)
+    }
+    let table = Loudness.Table([
+      song("a", -12, album: -8), song("b", -10), song("c", 2, album: -8), song("d", nil),
+      song("e", nil, album: -5),
+    ])
+    XCTAssertEqual(table.track, ["a": -12, "b": -10, "c": 2])
+    XCTAssertEqual(table.album, ["a": -8, "c": -8, "e": -5])
     XCTAssertEqual(table.typical, -10)
-    XCTAssertEqual(table.gain(for: "a"), -12)
-    XCTAssertEqual(table.gain(for: "d"), -10)
-    XCTAssertEqual(table.gain(for: "unknown"), -10)
+    XCTAssertEqual(table.gain(for: "a", album: false), gain(-12, .song))
+    XCTAssertEqual(table.gain(for: "a", album: true), gain(-8, .album))
+    // Without an album gain the song's own, then the library's median.
+    XCTAssertEqual(table.gain(for: "b", album: true), gain(-10, .song))
+    XCTAssertEqual(table.gain(for: "d", album: true), gain(-10, .typical))
+    XCTAssertEqual(table.gain(for: "d", album: false), gain(-10, .typical))
+    XCTAssertEqual(table.gain(for: "e", album: false), gain(-10, .typical))
+    XCTAssertEqual(table.gain(for: "e", album: true), gain(-5, .album))
+    XCTAssertEqual(table.gain(for: "unknown", album: true), gain(-10, .typical))
 
     let untagged = Loudness.Table([song("d", nil)])
     XCTAssertNil(untagged.typical)
-    XCTAssertNil(untagged.gain(for: "d"))
+    XCTAssertNil(untagged.gain(for: "d", album: true))
   }
 
-  /// A song cache one format behind still builds the library index; one from
-  /// before the metadata, or without a format, does not.
+  /// "Normalize by": Automatic takes the album's gain only for a song that
+  /// plays with its album in the album's order; Song and Album always take
+  /// theirs. The floor and the boost apply to whichever gain it is.
+  func testNormalizeByPicksTheGain() {
+    for playsWithItsAlbum in [false, true] {
+      for isShuffled in [false, true] {
+        XCTAssertEqual(
+          Loudness.usesAlbumGain(
+            .automatic, playsWithItsAlbum: playsWithItsAlbum, isShuffled: isShuffled),
+          playsWithItsAlbum && !isShuffled)
+        XCTAssertFalse(
+          Loudness.usesAlbumGain(
+            .song, playsWithItsAlbum: playsWithItsAlbum, isShuffled: isShuffled))
+        XCTAssertTrue(
+          Loudness.usesAlbumGain(
+            .album, playsWithItsAlbum: playsWithItsAlbum, isShuffled: isShuffled))
+      }
+    }
+    XCTAssertEqual(Loudness.Mode.allCases.map(\.label), ["Automatic", "Song", "Album"])
+    XCTAssertEqual(Loudness.Mode.allCases.map(\.rawValue), ["automatic", "song", "album"])
+
+    let table = Loudness.Table(track: ["s": -60, "t": -12], album: ["s": -9, "t": -30])
+    let album = table.gain(for: "t", album: true)
+    XCTAssertEqual(album, Loudness.Gain(dB: -30, source: .album))
+    XCTAssertEqual(
+      Loudness.volume(gain: album?.dB ?? 0, boost: 6),
+      Loudness.volume(gain: Loudness.lowestGain + 6))
+    let song = table.gain(for: "s", album: false)
+    XCTAssertEqual(song, Loudness.Gain(dB: -60, source: .song))
+    XCTAssertEqual(
+      Loudness.volume(gain: song?.dB ?? 0, boost: 3),
+      Loudness.volume(gain: Loudness.lowestGain + 3))
+    XCTAssertEqual(
+      Loudness.volume(gain: table.gain(for: "s", album: true)?.dB ?? 0, boost: 6),
+      Loudness.volume(gain: -3))
+  }
+
+  /// The gains as build 61 saved them, the track gains alone as the whole
+  /// file, still read: the songs play at their own gains, also where an
+  /// album's is asked for, until a sync saves both. Saved again, a table
+  /// reads back as it was.
+  func testGainsFileOfBuild61StillReads() throws {
+    let saved = try JSONDecoder().decode(
+      Loudness.Table.self, from: Data(#"{"m1":-10.4,"m2":-7,"m3":-12.25}"#.utf8))
+    XCTAssertEqual(saved, Loudness.Table(track: ["m1": -10.4, "m2": -7, "m3": -12.25]))
+    XCTAssertEqual(saved.typical, -10.4)
+    XCTAssertEqual(saved.gain(for: "m2", album: true), Loudness.Gain(dB: -7, source: .song))
+
+    let both = Loudness.Table(track: ["m1": -10.4, "m2": -7], album: ["m1": -9, "m2": -9])
+    let data = try JSONEncoder().encode(both)
+    XCTAssertEqual(try JSONDecoder().decode(Loudness.Table.self, from: data), both)
+    // A file that is not a table fails to read, which keeps the gains there.
+    XCTAssertThrowsError(
+      try JSONDecoder().decode(Loudness.Table.self, from: Data(#"[-10.4]"#.utf8)))
+  }
+
+  /// A song cache of an older format still builds the library index; one
+  /// from before the metadata, or without a format, does not.
   func testOlderSongCacheStillHoldsTheIndexFields() {
     XCTAssertTrue(LibraryStamp(total: 1, newestUpdatedAt: nil).holdsIndexFields)
+    XCTAssertTrue(LibraryStamp(total: 1, newestUpdatedAt: nil, format: 3).holdsIndexFields)
     XCTAssertTrue(LibraryStamp(total: 1, newestUpdatedAt: nil, format: 2).holdsIndexFields)
     XCTAssertFalse(LibraryStamp(total: 1, newestUpdatedAt: nil, format: 1).holdsIndexFields)
     XCTAssertFalse(LibraryStamp(total: 1, newestUpdatedAt: nil, format: nil).holdsIndexFields)
     // A stamp behind the current format never equals the server's, which is
     // what the sync takes for an unchanged library.
     XCTAssertNotEqual(
-      LibraryStamp(total: 1, newestUpdatedAt: nil, format: 2),
+      LibraryStamp(total: 1, newestUpdatedAt: nil, format: 3),
       LibraryStamp(total: 1, newestUpdatedAt: nil))
+  }
+
+  /// The song cache as build 61 wrote it, format 3 with track gains and no
+  /// album gains, still reads: it builds the library index, so a device
+  /// offline after the update keeps its mixes, and its songs keep their
+  /// track gains. Its stamp is behind, so the next sync fetches the songs
+  /// again.
+  func testSongCacheOfFormat3StillReads() throws {
+    let stamp = try JSONDecoder().decode(
+      LibraryStamp.self,
+      from: Data(#"{"total":2,"newestUpdatedAt":"2026-12-10T08:00:00Z","format":3}"#.utf8))
+    XCTAssertTrue(stamp.holdsIndexFields)
+    XCTAssertNotEqual(
+      stamp, LibraryStamp(total: 2, newestUpdatedAt: "2026-12-10T08:00:00Z"))
+
+    let songs = try JSONDecoder().decode(
+      [Song].self,
+      from: Data(
+        #"""
+        [{"album":"Album","albumArtistId":"ar1","albumId":"al","artist":"Artist","artistId":"ar1",
+          "bitRate":900,"discNumber":1,"duration":201.5,"explicitStatus":"",
+          "genres":[{"name":"Metal"}],"id":"s1","mediaFileId":"m1","playCount":7,
+          "rgTrackGain":-10.4,"sampleRate":44100,"starred":false,"suffix":"flac","title":"One",
+          "trackNumber":1,"year":2014},
+         {"album":"Album","albumId":"al","artist":"Artist","bitRate":320,"discNumber":1,
+          "duration":180,"explicitStatus":"","id":"s2","mediaFileId":"m2","sampleRate":44100,
+          "starred":false,"suffix":"mp3","title":"Two","trackNumber":2}]
+        """#.utf8))
+    XCTAssertEqual(songs.map(\.trackGain), [-10.4, nil])
+    XCTAssertEqual(songs.map(\.albumGain), [nil, nil])
+    let entry = SmartPlaybackService.LibraryIndex.Entry(songs[0])
+    XCTAssertEqual(entry.artistId, "ar1")
+    XCTAssertEqual(entry.genres, ["Metal"])
+    XCTAssertEqual(
+      Loudness.Table(songs).gain(for: "m1", album: true), Loudness.Gain(dB: -10.4, source: .song))
   }
 
   /// A song downloaded with a playlist keeps its own album; a record from
@@ -274,6 +384,30 @@ final class ModelTests: XCTestCase {
         of: URL(fileURLWithPath: "/documents/Media/al/m1.mp3"), in: cache))
     XCTAssertNil(
       StreamCacheManager.recordKey(of: cache.appendingPathComponent("sub/m1_192.mp3"), in: cache))
+  }
+
+  /// A cached copy plays here only while its file is in the cache folder:
+  /// the system empties Caches under storage pressure and leaves the
+  /// records, which then stand for nothing, as does a folder it removed.
+  func testACachedCopyWhoseFileIsGoneIsNotHere() throws {
+    let folder = try makeTemporaryFolder()
+    try Data("x".utf8).write(to: folder.appendingPathComponent("m1_192.mp3"))
+    try Data("x".utf8).write(to: folder.appendingPathComponent("m3_192.mp3"))
+
+    let context = CoreDataManager.inMemoryContainer().viewContext
+    let records = [("m1", "ready"), ("m2", "ready"), ("m3", "downloading")].map { id, state in
+      let record = CacheEntity(context: context)
+      record.mediaFileId = id
+      record.state = state
+      record.filePath = "\(id)_192.mp3"
+      return record
+    }
+    XCTAssertEqual(
+      StreamCacheManager.readyWithFiles(records, in: folder).compactMap(\.mediaFileId), ["m1"])
+    XCTAssertEqual(
+      StreamCacheManager.readyWithFiles(
+        records, in: folder.appendingPathComponent("purged", isDirectory: true)
+      ).count, 0)
   }
 
   /// Go to Album and Go to Artist lead anywhere but the screen they are on;

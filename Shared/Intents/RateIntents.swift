@@ -67,7 +67,7 @@ struct UnlikeIntent: AppIntent {
 struct BoostIntent: AppIntent {
   static var title: LocalizedStringResource = "Boost"
   static var description = IntentDescription(
-    "Rates the song or artist playing 5 for smart shuffle.")
+    "Rates the song or artist playing 5 for smart mixes.")
   static var openAppWhenRun = false
 
   @Parameter(title: "Item")
@@ -84,7 +84,7 @@ struct BoostIntent: AppIntent {
 struct AvoidIntent: AppIntent {
   static var title: LocalizedStringResource = "Avoid"
   static var description = IntentDescription(
-    "Rates the song or artist playing 1 for smart shuffle.")
+    "Rates the song or artist playing 1 for smart mixes.")
   static var openAppWhenRun = false
 
   @Parameter(title: "Item")

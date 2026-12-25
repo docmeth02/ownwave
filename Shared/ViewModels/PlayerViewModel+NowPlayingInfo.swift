@@ -196,7 +196,7 @@ extension PlayerViewModel {
       return .success
     }
 
-    commandCenter.dislikeCommand.localizedTitle = "Avoid in Smart Shuffle"
+    commandCenter.dislikeCommand.localizedTitle = "Avoid in Smart Mixes"
     commandCenter.dislikeCommand.localizedShortTitle = "Avoid"
     commandCenter.dislikeCommand.addTarget { [weak self] _ in
       Task { @MainActor in

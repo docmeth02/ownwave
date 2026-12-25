@@ -15,6 +15,20 @@ final class PinStoreTests: XCTestCase {
     XCTAssertEqual(store.pinned(.album), [])
   }
 
+  func testAListsPinsKeepItsOrder() {
+    struct Item: Identifiable, Equatable {
+      let id: String
+    }
+    let store = PinStore(defaults: makeDefaults(), account: { "server|alice" })
+    let items = ["c", "a", "b"].map(Item.init)
+    XCTAssertEqual(store.pinned(of: items, .album), [])
+    store.toggle("b", .album)
+    store.toggle("c", .album)
+    store.toggle("gone", .album)
+    store.toggle("a", .artist)
+    XCTAssertEqual(store.pinned(of: items, .album).map(\.id), ["c", "b"])
+  }
+
   func testPinsAreKeptPerAccount() {
     let defaults = makeDefaults()
     var account = "server|alice"

@@ -14,10 +14,13 @@ struct WatchSearchView: View {
   @EnvironmentObject private var pinStore: PinStore
 
   @Environment(\.showPlayer) private var showPlayer
-  @State private var query = ""
+  // Not private, with `found`, `recents` and `open`: the debug launch hook
+  // taps a recent query and opens the top result.
+  @AppStorage(LibrarySearch.recentsKey) var storedRecents = ""
+  @State var query = ""
   @State private var library: Library?
   /// Nil while there is nothing to search.
-  @State private var found: Found?
+  @State var found: LibrarySearch.Found?
   @State private var opened = ItemMenu.Opened()
   @State private var openedPlaylist: Playlist?
   @State private var menu: MenuTarget?
@@ -28,13 +31,6 @@ struct WatchSearchView: View {
     let albums: [Album]
     let playlists: [Playlist]
     let songs: [Song]
-  }
-
-  /// The results of one query and the best of them.
-  private struct Found {
-    let query: String
-    let results: LibrarySearch.Results
-    let top: MenuTarget?
   }
 
   #if DEBUG
@@ -53,6 +49,8 @@ struct WatchSearchView: View {
             message: "Nothing in your library matches \u{201C}\(found.query)\u{201D}.")
         }
         sections(found)
+      } else if query.isEmpty, !recents.isEmpty {
+        recentRows
       } else {
         placeholder(
           tint: Dusk.fill, title: "Search your library",
@@ -64,6 +62,8 @@ struct WatchSearchView: View {
     .environment(\.defaultMinListRowHeight, 1)
     .brandNavigationTitle("Search")
     .searchable(text: $query)
+    // Dictation or scribble done, as the phone's keyboard submit.
+    .onSubmit(of: .search) { remember(query) }
     .navigationDestination(item: $openedPlaylist) { WatchPlaylistDetailView(playlist: $0) }
     .itemMenu($menu, opening: $opened)
     .artistRadio(radio)
@@ -81,28 +81,77 @@ struct WatchSearchView: View {
     // there and again on every edit.
     .task(id: library == nil ? nil : query) {
       guard let library else { return }
-      // Typing restarts this task; only a query left alone for a moment is
-      // searched, so no scan runs for every keystroke.
-      try? await Task.sleep(for: .milliseconds(250))
-      guard !Task.isCancelled else { return }
-      let query = query
-      let results = await Task.detached {
-        LibrarySearch.search(
+      do {
+        found = try await LibrarySearch.found(
           query, artists: library.artists, albums: library.albums,
-          playlists: library.playlists, songs: library.songs, limits: .watch)
-      }.value
-      guard !Task.isCancelled else { return }
-      found = results.map {
-        Found(
-          query: query, results: $0,
-          top: LibrarySearch.topResult(query, in: $0, isPinned: pinStore.isPinned))
+          playlists: library.playlists, songs: library.songs, limits: .watch,
+          isPinned: pinStore.isPinned)
+      } catch {
+        // Restarted: the newer query is searched instead.
+        return
       }
-      if let results {
+      if let found {
+        let results = found.results
         debugLog(
-          "search \"\(query)\": \(results.artists.count) artists, \(results.albums.count) albums, "
-            + "\(results.songs.count) songs")
+          "search \"\(found.query)\": \(results.artists.count) artists, "
+            + "\(results.albums.count) albums, \(results.songs.count) songs")
       }
     }
+    #if DEBUG
+      .task { await runDebugTaps() }
+      .modifier(DebugScroll(variable: "FLO_DEBUG_SEARCH_SCROLL"))
+    #endif
+  }
+
+  var recents: [String] {
+    LibrarySearch.recents(storedRecents)
+  }
+
+  /// How many queries the watch remembers: a screen of them.
+  private static let maxRecents = 6
+
+  /// The recent queries on one platter, a tap searches one again, and the
+  /// Clear row under them on its own, as Up Next's.
+  @ViewBuilder private var recentRows: some View {
+    let recents = recents
+    Section {
+      ForEach(Array(recents.enumerated()), id: \.element) { index, recent in
+        Button {
+          query = recent
+        } label: {
+          IconRowLabel(title: recent, systemImage: "clock.arrow.circlepath", tint: Dusk.secondary)
+            .frame(maxWidth: .infinity, minHeight: WatchLayout.joinedRowHeight, alignment: .leading)
+        }
+        .joinedRow(
+          RowPosition(index: index, count: recents.count),
+          hairlineInset: WatchLayout.joinedRowInsets.leading + IconRowLabel.titleInset)
+      }
+    } header: {
+      SectionHeader("Recent")
+    }
+    Button(role: .destructive) {
+      storedRecents = ""
+    } label: {
+      IconRowLabel(
+        title: "Clear", systemImage: "xmark.circle", tint: .destructive, label: .destructive
+      )
+      .frame(maxWidth: .infinity, minHeight: WatchLayout.joinedRowHeight, alignment: .leading)
+    }
+    .joinedRow(.alone)
+    .accessibilityLabel("Clear Recent Searches")
+    .debugAnchor("clear")
+  }
+
+  /// Keeps `query` at the front of the recent ones: the one typed when the
+  /// field is submitted, the one whose results show when one of them is
+  /// opened or played, as on the phone.
+  private func remember(_ query: String) {
+    storedRecents = LibrarySearch.remembering(query, in: storedRecents, limit: Self.maxRecents)
+  }
+
+  /// The shown results' query, which can lag the typed one.
+  private func rememberShown() {
+    if let found { remember(found.query) }
   }
 
   private func placeholder(tint: Color, title: String, message: String) -> some View {
@@ -114,7 +163,7 @@ struct WatchSearchView: View {
   }
 
   @ViewBuilder
-  private func sections(_ found: Found) -> some View {
+  private func sections(_ found: LibrarySearch.Found) -> some View {
     let results = found.results
     let top = found.top
     if let top {
@@ -132,7 +181,7 @@ struct WatchSearchView: View {
     let songs = results.songs.filter { MenuTarget.searched($0).id != top?.id }
     if !songs.isEmpty {
       Section {
-        SongRows(songs: songs, onHold: { menu = .searched($0) }) { play(songs[$0]) }
+        SongRows(songs: songs, onHold: { menu = .searched($0) }) { open(.searched(songs[$0])) }
       } header: {
         SectionHeader("Songs")
       }
@@ -171,6 +220,7 @@ struct WatchSearchView: View {
       .holdable(onTap: { open(target) }, onHold: { menu = target })
       if case .artist(let artist) = target {
         Button {
+          rememberShown()
           radio.start(artist, player: playerViewModel, showPlayer: showPlayer)
         } label: {
           Image(systemName: Glyph.radio)
@@ -184,7 +234,8 @@ struct WatchSearchView: View {
   }
 
   /// A song plays, an album, artist or playlist opens.
-  private func open(_ target: MenuTarget) {
+  func open(_ target: MenuTarget) {
+    rememberShown()
     switch target {
     case .song(let song, _, _, _): play(song)
     case .album(let album): opened.album = album

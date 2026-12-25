@@ -14,10 +14,16 @@ struct WatchArtistDetailView: View {
   @State private var isLoadingTopSongs = false
   /// Ends with the screen, like Artist Radio.
   @State private var topSongs: Task<Void, Never>?
+  /// The first of the server's top songs; nil until the server answered.
+  @State private var topSongList: [Song]?
+  /// The artist `topSongList` is of: the screen can be handed another one.
+  @State private var topSongsArtist: String?
   @State private var opened = ItemMenu.Opened()
   @State private var menu: MenuTarget?
 
   private static let glyphSize: CGFloat = 44
+  /// How many top songs the screen lists; the Top Songs tile plays more.
+  private static let topSongCount = 5
 
   let artist: Artist
 
@@ -65,6 +71,24 @@ struct WatchArtistDetailView: View {
       .listRowBackground(Color.clear)
       .listRowInsets(EdgeInsets())
 
+      if let songs = listedTopSongs, !songs.isEmpty {
+        Section {
+          ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+            CoverRow(
+              tile: .cover(albumId: song.albumId), title: song.title, subtitle: song.albumName,
+              tileSize: WatchLayout.smallThumbnail
+            )
+            .holdable(
+              onTap: { play(songs, from: index) },
+              onHold: { menu = .song(song, context: artist.name, isFromPlaylist: false) }
+            )
+            .joinedRow(RowPosition(index: index, count: songs.count))
+          }
+        } header: {
+          SectionHeader("Top Songs")
+        }
+      }
+
       Section {
         ForEach(Array(albums.enumerated()), id: \.element.id) { index, album in
           CoverRow(
@@ -77,7 +101,7 @@ struct WatchArtistDetailView: View {
           .joinedRow(RowPosition(index: index, count: albums.count))
         }
       } header: {
-        SectionHeader("Albums")
+        SectionHeader("Albums").debugAnchor("albums")
       }
     }
     .listStyle(.plain)
@@ -89,11 +113,43 @@ struct WatchArtistDetailView: View {
     .onAppear {
       albumViewModel.fetchAlbumsByArtist(id: artist.id)
     }
+    .task(id: artist.id) { await loadTopSongs() }
     .onDisappear {
       topSongs?.cancel()
       isLoadingTopSongs = false
     }
     .artistRadio(radio)
+    #if DEBUG
+      .modifier(DebugScroll(variable: "FLO_DEBUG_ARTIST_SCROLL"))
+      .task { await runDebugPlay() }
+    #endif
+  }
+
+  /// Once per screen, which reappears after every pushed album, and only
+  /// with the server in reach: offline the list is left out rather than
+  /// waited for. The request runs to its end when a pushed album covers the
+  /// screen, and its answer is kept for the artist it was asked for; a
+  /// failed request is asked again when the screen reappears.
+  private func loadTopSongs() async {
+    guard listedTopSongs == nil, ConnectivityMonitor.shared.canReachServer else { return }
+    let id = artist.id
+    guard
+      let songs = try? await RadioService.shared.getTopSongs(
+        artistId: id, count: Self.topSongCount)
+    else { return }
+    topSongList = songs
+    topSongsArtist = id
+  }
+
+  /// The top songs loaded for the artist shown. Not private: the debug
+  /// launch hook plays one.
+  var listedTopSongs: [Song]? { topSongsArtist == artist.id ? topSongList : nil }
+
+  /// The listed top songs from `index`, as the phone's rows play them. Not
+  /// private, for the same hook.
+  func play(_ songs: [Song], from index: Int) {
+    let collection = SongCollection.artist(id: artist.id, name: artist.name, songs: songs)
+    if playerViewModel.playItem(item: collection, startingAt: index) { showPlayer() }
   }
 
   /// The artist stands in for a navigation title.

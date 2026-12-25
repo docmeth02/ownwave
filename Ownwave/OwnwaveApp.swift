@@ -72,7 +72,7 @@ private struct KeyCommands: Commands {
     // A Mac's Edit menu drops the item after the text editing group, whose
     // Find already takes Cmd-F.
     CommandGroup(after: AppPlatform.isMac ? CommandGroupPlacement.pasteboard : .textEditing) {
-      Button("Search") { scene?.requests.send(.search) }
+      Button("Search") { scene?.requests.send(.search(albums: false)) }
         .keyboardShortcut("f")
         .disabled(scene == nil || !auth.isLoggedIn)
     }

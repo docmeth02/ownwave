@@ -43,7 +43,8 @@ struct PlaylistPicker: View {
 
   @EnvironmentObject private var scene: SceneModel
   @EnvironmentObject private var albums: AlbumViewModel
-  @ObservedObject private var connectivity = ConnectivityMonitor.shared
+  // Follows its changes only: the monitor itself publishes every probe.
+  @State private var canReachServer = ConnectivityMonitor.shared.canReachServer
   @Environment(\.palette) private var palette
   @AppStorage(PlaylistOrder.storageKey) private var playlistOrder = PlaylistOrder.initial
   // The last sort, so a redraw sorts again only when the list or order changed.
@@ -75,7 +76,7 @@ struct PlaylistPicker: View {
     playlistSort.sorted(albums.playlists, by: playlistOrder).filter(\.hasEditableSongs)
   }
 
-  private var isOffline: Bool { !connectivity.canReachServer }
+  private var isOffline: Bool { !canReachServer }
 
   var body: some View {
     NavigationStack {
@@ -118,6 +119,7 @@ struct PlaylistPicker: View {
     .asking($question) { songs in
       if let asked { add(songs, to: asked) }
     }
+    .onReceive(ConnectivityMonitor.shared.canReachServerChanges) { canReachServer = $0 }
     .onAppear { albums.fetch(.playlists) }
     // Swiped away while its songs were read: nothing is written afterwards.
     .onDisappear { if !isWriting { work?.cancel() } }
@@ -246,7 +248,9 @@ struct PlaylistPicker: View {
   private func write(_ change: () async throws -> Void) async throws {
     try Task.checkCancellation()
     guard scene.adding?.id == addition.id else { throw CancellationError() }
-    guard connectivity.canReachServer else { throw URLError(.notConnectedToInternet) }
+    guard ConnectivityMonitor.shared.canReachServer else {
+      throw URLError(.notConnectedToInternet)
+    }
     isWriting = true
     try await change()
   }

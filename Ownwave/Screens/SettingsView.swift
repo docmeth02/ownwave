@@ -25,6 +25,8 @@ struct SettingsView: View {
   private var normalizeVolume = UserDefaultsManager.normalizeVolume
   @AppStorage(UserDefaultsKeys.volumeBoost)
   private var volumeBoost = UserDefaultsManager.volumeBoost
+  @AppStorage(UserDefaultsKeys.normalizeMode)
+  private var normalizeMode = UserDefaultsManager.normalizeMode
   @AppStorage(UserDefaultsKeys.streamOnCellular)
   private var streamOnCellular = UserDefaultsManager.streamOnCellular
   @AppStorage(UserDefaultsKeys.downloadOverCellular)
@@ -53,6 +55,7 @@ struct SettingsView: View {
     [TranscodingSettings.sourceBitRate].map { ($0, TranscodingSettings.label($0)) } + limits
   private static let cacheLimits = StreamCacheManager.cacheLimits.map { (Int($0.bytes), $0.label) }
   private static let boosts = Loudness.boosts.map { ($0, Loudness.label(boost: $0)) }
+  private static let modes = Loudness.Mode.allCases.map { ($0, $0.label) }
 
   var body: some View {
     ScrollView {
@@ -75,6 +78,10 @@ struct SettingsView: View {
           SettingsRow("Normalize volume", systemImage: "speaker.wave.2") {
             Toggle("Normalize volume", isOn: $normalizeVolume)
           }
+          SettingsRow("Normalize by") {
+            picker("Normalize by", Self.modes, $normalizeMode)
+          }
+          .disabled(!normalizeVolume)
           SettingsRow("Volume boost") {
             picker("Volume boost", Self.boosts, $volumeBoost)
           }
@@ -85,8 +92,9 @@ struct SettingsView: View {
         }
         Text(
           "A Smart Mix continues when the queue ends. Show the reason in Now Playing and Up Next. "
-            + "Play songs equally loud, from the ReplayGain tags of your files. Volume boost "
-            + "raises that level; a song quieter than it plays as it is. "
+            + "Play songs equally loud, from the ReplayGain tags of your files. Automatic keeps "
+            + "an album's loud and quiet songs while it plays in order. Volume boost raises that "
+            + "level; a song quieter than it plays as it is. "
             + "Save your queue on the server so your other device can continue it."
         )
         .font(.meta)
@@ -127,7 +135,7 @@ struct SettingsView: View {
           "On: when you open Ownwave, at most once a day, downloaded playlists follow their songs "
             + "on the server, smart playlists their rules. New songs download first, then songs "
             + "that left are removed.\n"
-            + "Off: a download stays as it is until you tap Update. A playlist you edit on this "
+            + "Off: a download stays as it is until you choose Update. A playlist you edit on this "
             + "\(AppPlatform.deviceName) always updates its download here. Each device keeps its "
             + "own downloads."
         )

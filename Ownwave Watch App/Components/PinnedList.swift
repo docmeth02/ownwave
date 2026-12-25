@@ -21,8 +21,7 @@ struct PinnedList<Item: Identifiable, Rows: View>: View where Item.ID == String 
 
   var body: some View {
     // A pinned item gone from the library leaves no empty section.
-    let ids = pinStore.pinned(kind)
-    let pinned = items.filter { ids.contains($0.id) }
+    let pinned = pinStore.pinned(of: items, kind)
     if pinned.isEmpty {
       rows(items, false)
     } else {

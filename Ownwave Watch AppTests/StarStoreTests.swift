@@ -26,7 +26,7 @@ final class StarStoreTests: XCTestCase {
 
     reachable = true
     let store = makeStore(defaults: defaults)
-    await settle()
+    await settle { !answers.isEmpty }
     answers[0](.success(()))
     await settle()
     XCTAssertTrue(store.isStarred("s1", listed: false))
@@ -41,7 +41,7 @@ final class StarStoreTests: XCTestCase {
     store.setSong(true, id: "s1")
     let list = store.listRevision
     let lookup = store.editCount
-    await settle()
+    await settle { !answers.isEmpty }
     answers[0](.success(()))
     await settle()
 
@@ -67,7 +67,7 @@ final class StarStoreTests: XCTestCase {
   func testConfirmedStarWinsOverTheListedState() async {
     let store = makeStore()
     store.set(false, id: "s1")
-    await settle()
+    await settle { !answers.isEmpty }
     answers[0](.success(()))
     await settle()
     XCTAssertFalse(store.isStarred("s1", listed: true))
@@ -76,7 +76,7 @@ final class StarStoreTests: XCTestCase {
   func testPendingEditWinsOverAConfirmedStar() async {
     let store = makeStore()
     store.set(true, id: "s1")
-    await settle()
+    await settle { !answers.isEmpty }
     answers[0](.success(()))
     await settle()
 
@@ -88,7 +88,7 @@ final class StarStoreTests: XCTestCase {
   func testFreshServerStateReplacesAnEarlierConfirmation() async {
     let store = makeStore()
     store.set(true, id: "s1")
-    await settle()
+    await settle { !answers.isEmpty }
     answers[0](.success(()))
     await settle()
 
@@ -177,7 +177,7 @@ final class StarStoreTests: XCTestCase {
     let store = makeStore()
     store.set(true, id: "al1")
     store.set(false, id: "ar1")
-    await settle()
+    await settle { answers.count > 1 }
     answers[0](.success(()))
     answers[1](.success(()))
     await settle()
@@ -206,7 +206,7 @@ final class StarStoreTests: XCTestCase {
     let taken = makeStore()
     let before = taken.listRevision
     taken.set(true, id: "ar1")
-    await settle()
+    await settle { !answers.isEmpty }
     answers[0](.success(()))
     await settle()
     taken.adoptServerList([("ar1", false)], since: before)

@@ -3,6 +3,7 @@
 //  Ownwave
 //
 
+import Combine
 import SwiftUI
 
 /// Owns the view models for the app's whole life, so intents, widgets and
@@ -22,9 +23,21 @@ final class AppModel: ObservableObject {
   /// its own shows.
   weak var front: SceneModel?
 
+  private var songChange: AnyCancellable?
+
   private init() {
     PlayQueueSync.shared.attach(player)
     PlaylistSync.shared.attach(player)
+    // A new song may change the albums played last, which Home and the
+    // widgets show.
+    songChange = player.$activeQueueIdx.combineLatest(player.$queue)
+      .map { index, queue in queue.indices.contains(index) ? queue[index].id : nil }
+      .removeDuplicates()
+      .dropFirst()
+      .debounce(for: .seconds(1), scheduler: DispatchQueue.main)
+      .sink { [albums] songId in
+        if songId != nil { Task { await albums.loadRecentAlbums() } }
+      }
   }
 
   /// Shows `text` in the window in front: for the watch link and the

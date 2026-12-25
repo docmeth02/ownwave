@@ -77,6 +77,8 @@ enum UserDefaultsKeys {
   static let normalizeVolume = "normalizeVolume"
   // The dB songs play above the reference level; observed like the above.
   static let volumeBoost = "volumeBoost"
+  // Which gain songs play at (Loudness.Mode); observed like the above.
+  static let normalizeMode = "normalizeMode"
   // The server's play queue is saved and offered (PlayQueueSync).
   static let syncQueue = "syncQueue"
   /// Stored under its first name, from when only smart playlists synced.

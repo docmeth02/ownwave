@@ -79,6 +79,9 @@ class PlayerViewModel: ObservableObject {
   var modeObservation: AnyCancellable?
   // The stored order while shuffling (`queue` is the play order), else empty.
   var unshuffledQueue: [QueueEntity] = []
+  /// The queue was started in a shuffled order (an album's Shuffle), which
+  /// `isShuffling` does not show.
+  var startedShuffled = false
 
   /// The user skipped since the last handoff, which moves no start
   /// generation; a late `.started` must not pause the song skipped to.
@@ -183,9 +186,9 @@ class PlayerViewModel: ObservableObject {
         self.precacheUpcoming()
       }
 
-    // "Normalize volume" and its boost change the song in the player at
-    // once, as do gains that arrive for it. Turned on, it gets the gains as
-    // the server has them now.
+    // "Normalize volume", its boost and its mode change the song in the
+    // player at once, as do gains that arrive for it. Turned on, it gets the
+    // gains as the server has them now.
     Loudness.shared.changes
       .receive(on: DispatchQueue.main)
       .sink { [weak self] in self?.applyLoudness() }
@@ -201,6 +204,12 @@ class PlayerViewModel: ObservableObject {
       }
       .store(in: &loudnessObservation)
     UserDefaults.standard.publisher(for: \.volumeBoost)
+      .removeDuplicates()
+      .dropFirst()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in self?.applyLoudness() }
+      .store(in: &loudnessObservation)
+    UserDefaults.standard.publisher(for: \.normalizeMode)
       .removeDuplicates()
       .dropFirst()
       .receive(on: DispatchQueue.main)
@@ -249,7 +258,8 @@ class PlayerViewModel: ObservableObject {
         shuffleOrder: environment.defaults.shuffleOrder)
       self.replaceQueue(
         restored.order?.map { lastPlayData[$0] } ?? lastPlayData, at: restored.index,
-        unshuffled: restored.order == nil ? [] : lastPlayData)
+        unshuffled: restored.order == nil ? [] : lastPlayData,
+        startedShuffled: environment.defaults.startedShuffled)
       self.setNowPlaying(playAudio: false)
       // A song that already counted must not count again after a relaunch,
       // and one that did not yet keeps the listening time it had.
@@ -262,6 +272,7 @@ class PlayerViewModel: ObservableObject {
       environment.defaults.removeObject(key: UserDefaultsKeys.queueActiveIdx)
       resetNowPlayingDefaults()
       environment.defaults.shuffleOrder = nil
+      environment.defaults.startedShuffled = false
       environment.queueStore().clearQueue()
     case .keep:
       break
@@ -368,6 +379,7 @@ class PlayerViewModel: ObservableObject {
     activeQueueIdx = 0
     unshuffledQueue = []
     isShuffling = false
+    startedShuffled = false
     consecutiveFailures = 0
     radioURL = nil
     persistShuffleOrder()
@@ -392,17 +404,22 @@ class PlayerViewModel: ObservableObject {
 
   /// Takes the stored rows `item` as the whole new queue and plays the one at
   /// `idx`; `appendToQueue` is the one that adds.
-  func addToQueue(idx: Int, item: [QueueEntity]) {
-    replaceQueue(item, at: idx)
+  func addToQueue(idx: Int, item: [QueueEntity], startedShuffled: Bool = false) {
+    replaceQueue(item, at: idx, startedShuffled: startedShuffled)
     setNowPlaying()
   }
 
   /// Takes `items` as the queue in play order. A new queue starts unshuffled,
   /// since a saved order belongs to the old one; only a restored one passes
-  /// its stored order as `unshuffled`.
-  func replaceQueue(_ items: [QueueEntity], at idx: Int, unshuffled: [QueueEntity] = []) {
+  /// its stored order as `unshuffled`. `startedShuffled` for rows that are
+  /// in a shuffled order themselves.
+  func replaceQueue(
+    _ items: [QueueEntity], at idx: Int, unshuffled: [QueueEntity] = [],
+    startedShuffled: Bool = false
+  ) {
     isShuffling = !unshuffled.isEmpty
     unshuffledQueue = unshuffled
+    self.startedShuffled = startedShuffled
     consecutiveFailures = 0
     // Only a station's start sets it, after its queue is in place.
     radioURL = nil
@@ -448,7 +465,8 @@ class PlayerViewModel: ObservableObject {
     if let gain = applyLoudness() {
       let boost = Int(environment.volumeBoost())
       RequestLog.shared.trace(
-        String(format: "player gain %.1f dB", gain) + (boost == 0 ? "" : " boost \(boost)"))
+        String(format: "player gain %.1f dB", gain.dB) + " (\(gain.source.rawValue))"
+          + (boost == 0 ? "" : " boost \(boost)"))
     }
 
     self.totalDuration = song.duration
@@ -487,17 +505,31 @@ class PlayerViewModel: ObservableObject {
     queueEvents.send(.changed)
   }
 
-  /// Sets the player's volume for the song in place and returns its gain in
-  /// dB: under "Normalize volume" the level `Loudness` has for it, raised by
-  /// the boost, else, and for a station, the full volume and nil.
+  /// Sets the player's volume for the song in place and returns its gain:
+  /// under "Normalize volume" the level `Loudness` has for it, its album's
+  /// or its own as "Normalize by" says, raised by the boost; else, and for a
+  /// station, the full volume and nil.
   @discardableResult
-  func applyLoudness() -> Double? {
-    let gain =
-      environment.normalizeVolume() && !isLiveRadio
-      ? nowPlayingId.flatMap(environment.gain) : nil
+  func applyLoudness() -> Loudness.Gain? {
+    var gain: Loudness.Gain?
+    if environment.normalizeVolume(), !isLiveRadio, let id = nowPlayingId {
+      let album = Loudness.usesAlbumGain(
+        environment.normalizeMode(), playsWithItsAlbum: playsWithItsAlbum,
+        isShuffled: isShuffling || startedShuffled)
+      gain = environment.gain(id, album)
+    }
     let boost = environment.volumeBoost()
-    player?.volume = gain.map { Loudness.volume(gain: $0, boost: boost) } ?? 1
+    player?.volume = gain.map { Loudness.volume(gain: $0.dB, boost: boost) } ?? 1
     return gain
+  }
+
+  /// Whether the song in the player plays as part of its album: it was
+  /// queued with the album, whose name the queue carries, and every row
+  /// queued under that name is of the same album. An artist's songs queued
+  /// under the name of an album of the artist's own name are not.
+  var playsWithItsAlbum: Bool {
+    guard let song = nowPlaying, song.isFromItsAlbum else { return false }
+    return queue.allSatisfy { $0.contextName != song.contextName || $0.albumId == song.albumId }
   }
 
   /// Forgets where the stored song stood, what was heard of it and whether
@@ -959,14 +991,15 @@ class PlayerViewModel: ObservableObject {
   // songs (e.g. an album whose tracks are still loading) leaves the current
   // queue untouched, so callers only show Now Playing on success.
 
+  /// `shuffled` for songs the caller put in a shuffled order.
   @discardableResult
-  func playItem<T: Playable>(item: T, startingAt idx: Int = 0) -> Bool {
+  func playItem<T: Playable>(item: T, startingAt idx: Int = 0, shuffled: Bool = false) -> Bool {
     guard item.songs.indices.contains(idx) else { return false }
     beginUserStart()
     let queue = environment.queueStore().addToQueue(item: item)
     guard !queue.isEmpty else { return false }
     userStarts += 1
-    self.addToQueue(idx: idx, item: queue)
+    self.addToQueue(idx: idx, item: queue, startedShuffled: shuffled)
     return true
   }
 
@@ -974,7 +1007,7 @@ class PlayerViewModel: ObservableObject {
   func shuffleItem<T: Playable>(item: T) -> Bool {
     var shuffledItem = item
     shuffledItem.songs.shuffle()
-    return playItem(item: shuffledItem)
+    return playItem(item: shuffledItem, shuffled: true)
   }
 
   /// Starts something the user chose: a mix in flight and the old session
@@ -1153,12 +1186,15 @@ class PlayerViewModel: ObservableObject {
     persistActiveIndex()
     persistShuffleOrder()
     precacheUpcoming()
+    // Automatic normalization follows whether the album plays in order.
+    applyLoudness()
     queueEvents.send(.changed)
   }
 
   /// Saves the shuffled order as positions in the persisted queue, which
-  /// stays in the original order.
+  /// stays in the original order, and whether the queue started shuffled.
   func persistShuffleOrder() {
+    environment.defaults.startedShuffled = startedShuffled
     guard isShuffling else {
       environment.defaults.shuffleOrder = nil
       return
@@ -1364,6 +1400,14 @@ extension QueueEntity {
   /// A radio station, which has no length.
   var isLiveRadio: Bool { !duration.isFinite }
 
+  /// The row was queued with its album: the queue carries the album's name
+  /// and is neither a playlist nor one of the app's own queues. A song
+  /// without an album name, which the queue files under its source's name,
+  /// passes too.
+  var isFromItsAlbum: Bool {
+    !isFromPlaylist && playbackOrigin == .album && albumName == contextName
+  }
+
   /// The song's name and its artist's as rows and players show them.
   var title: String { songName ?? "Unknown" }
   var artist: String { artistName ?? "Unknown" }
@@ -1403,6 +1447,7 @@ extension QueueEntity {
         "queue.index": "\(activeQueueIdx)",
         "queue.mode": playbackMode,
         "queue.shuffling": "\(isShuffling)",
+        "queue.startedShuffled": "\(startedShuffled)",
         "queue.stored": ids(unshuffledQueue),
         "queue.failures": "\(consecutiveFailures)",
         "queue.radio": radioURL?.absoluteString ?? "none",
@@ -1558,6 +1603,7 @@ extension QueueEntity {
 
       isShuffling = true
       unshuffledQueue = queue.reversed()
+      startedShuffled = true
       consecutiveFailures = 2
       radioURL = URL(string: "https://dirty.example/stream")
       isFinished = true

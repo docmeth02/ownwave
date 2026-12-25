@@ -16,10 +16,14 @@ struct WatchHomeView: View {
   @State private var opened = ItemMenu.Opened()
   @State private var openedPlaylist: Playlist?
   @State private var openedScreen: LibraryScreen?
+  @State private var showsAllRecent = false
   @State private var menu: MenuTarget?
   @State private var toast: Toast.Message?
 
   @EnvironmentObject private var radios: RadiosViewModel
+
+  /// Recently Played on Home; See all lists the rest.
+  private static let recentShown = 4
 
   /// Looked up in the model's lists, loaded or cached.
   private var pinned: [MenuTarget] {
@@ -53,14 +57,22 @@ struct WatchHomeView: View {
 
       let recent = albumViewModel.recentAlbums
       if !recent.isEmpty {
+        let shown = recent.prefix(Self.recentShown)
+        let hasMore = recent.count > shown.count
+        let rows = shown.count + (hasMore ? 1 : 0)
         Section {
-          ForEach(Array(recent.enumerated()), id: \.element.id) { index, album in
+          ForEach(Array(shown.enumerated()), id: \.element.id) { index, album in
             CoverRow(
               tile: .cover(albumId: album.id), title: album.name, subtitle: album.albumArtist,
               tileSize: WatchLayout.smallThumbnail
             )
             .holdable(onTap: { opened.album = album }, onHold: { menu = .album(album) })
-            .joinedRow(RowPosition(index: index, count: recent.count))
+            .joinedRow(RowPosition(index: index, count: rows))
+          }
+          if hasMore {
+            seeAllRecent
+              .joinedRow(.last)
+              .debugAnchor("seeall")
           }
         } header: {
           SectionHeader("Recently Played").debugAnchor("recent")
@@ -92,6 +104,7 @@ struct WatchHomeView: View {
     }
     .navigationDestination(item: $openedPlaylist) { WatchPlaylistDetailView(playlist: $0) }
     .navigationDestination(item: $openedScreen) { $0.view }
+    .navigationDestination(isPresented: $showsAllRecent) { WatchRecentAlbumsView() }
     .itemMenu($menu, opening: $opened)
     .navigationTitle("")
     // Runs again on every return to Home, so a song just heard shows up, and
@@ -244,6 +257,25 @@ struct WatchHomeView: View {
       onHold: { menu = target })
   }
 
+  /// The last row of Recently Played, its text in line with the album names
+  /// above it.
+  private var seeAllRecent: some View {
+    Button {
+      showsAllRecent = true
+    } label: {
+      HStack(spacing: 4) {
+        Text("See all")
+          .font(.row)
+          .foregroundStyle(Dusk.fill)
+        Spacer(minLength: 0)
+        Chevron()
+      }
+      .padding(.leading, WatchLayout.smallThumbnail + WatchLayout.tileSpacing)
+      .frame(minHeight: WatchLayout.joinedRowHeight)
+    }
+    .accessibilityLabel("See all Recently Played")
+  }
+
   /// Two tiles a row, in one clear list row. Buttons, not navigation links:
   /// a list draws a link in a row as the row itself, without the tile style.
   private var library: some View {
@@ -260,6 +292,26 @@ struct WatchHomeView: View {
         .buttonStyle(TileButtonStyle(tint: screen.tint))
       }
     }
+  }
+}
+
+/// Every album of Recently Played, from Home's See all, in the Albums list's
+/// grid. Home's own load fills the list, which never asks the server.
+struct WatchRecentAlbumsView: View {
+  @EnvironmentObject private var albumViewModel: AlbumViewModel
+
+  @State private var opened = ItemMenu.Opened()
+  @State private var menu: MenuTarget?
+
+  var body: some View {
+    List {
+      AlbumGrid(albums: albumViewModel.recentAlbums, menu: $menu) { opened.album = $0 }
+    }
+    // Plain and as low as the rows, as in `LibraryList`.
+    .listStyle(.plain)
+    .environment(\.defaultMinListRowHeight, 1)
+    .brandNavigationTitle("Recently Played")
+    .itemMenu($menu, opening: $opened)
   }
 }
 

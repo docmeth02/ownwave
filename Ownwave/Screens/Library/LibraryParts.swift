@@ -12,7 +12,7 @@ struct AlbumTile: View {
   let album: Album
   var subtitle: String?
   var width: CGFloat?
-  var mark: Mark?
+  var marks: [Mark] = []
 
   /// A glyph after the line under the name.
   enum Mark {
@@ -38,7 +38,7 @@ struct AlbumTile: View {
             .lineLimit(2)
             .multilineTextAlignment(.leading)
             .typesettingLanguage(Locale.Language(identifier: "en"))
-          AlbumLine(text: subtitle ?? album.albumArtist, mark: mark)
+          AlbumLine(text: subtitle ?? album.albumArtist, marks: marks)
             .font(.meta)
             .foregroundStyle(palette.secondary)
             .lineLimit(1)
@@ -52,28 +52,28 @@ struct AlbumTile: View {
   }
 }
 
-/// The line under an album's name with the glyph of its mark after it, in
-/// a tile and in a row of the Library's album list.
+/// The line under an album's name with the glyphs of its marks after it,
+/// in a tile and in a row of the Library's album list.
 struct AlbumLine: View {
   let text: String
-  let mark: AlbumTile.Mark?
+  let marks: [AlbumTile.Mark]
 
   @Environment(\.palette) private var palette
 
   var body: some View {
     HStack(spacing: 4) {
       Text(text)
-      switch mark {
-      case .downloaded:
-        Image(systemName: "arrow.down.circle.fill")
-          .foregroundStyle(Color.downloaded)
-          .accessibilityLabel("Downloaded")
-      case .pinned:
-        Image(systemName: "pin.fill")
-          .foregroundStyle(palette.accent)
-          .accessibilityLabel("Pinned")
-      case nil:
-        EmptyView()
+      ForEach(marks, id: \.self) { mark in
+        switch mark {
+        case .downloaded:
+          Image(systemName: "arrow.down.circle.fill")
+            .foregroundStyle(Color.downloaded)
+            .accessibilityLabel("Downloaded")
+        case .pinned:
+          Image(systemName: "pin.fill")
+            .foregroundStyle(palette.accent)
+            .accessibilityLabel("Pinned")
+        }
       }
     }
   }
@@ -85,6 +85,8 @@ struct AlbumGrid: View {
   let albums: [Album]
   /// The albums on the device, marked as downloaded.
   var downloaded: Set<String> = []
+  /// The pinned albums, marked as pinned.
+  var pinned: Set<String> = []
   /// The line under an album's name, else its artist.
   var subtitle: ((Album) -> String)?
 
@@ -118,7 +120,43 @@ struct AlbumGrid: View {
       ForEach(albums) { album in
         AlbumTile(
           album: album, subtitle: subtitle?(album),
-          mark: downloaded.contains(album.id) ? .downloaded : nil)
+          marks: (downloaded.contains(album.id) ? [.downloaded] : [])
+            + (pinned.contains(album.id) ? [.pinned] : []))
+      }
+    }
+  }
+}
+
+/// A Library list with its pins, as the watch's lists: the pinned items
+/// under "Pinned", then every item, the pinned ones again in their place,
+/// under `allTitle`. Without pins only the full list shows, and no full
+/// list when a filter left it empty.
+struct PinnedList<Item, Rows: View>: View {
+  /// The pinned items, in the list's order.
+  let pinned: [Item]
+  let items: [Item]
+  /// Nil when the full list brings headings of its own.
+  var allTitle: String?
+  /// The rows of `items`; `isPinnedPart` for the pinned ones on top.
+  @ViewBuilder let rows: (_ items: [Item], _ isPinnedPart: Bool) -> Rows
+
+  var body: some View {
+    if pinned.isEmpty {
+      rows(items, false)
+    } else {
+      VStack(spacing: 26) {
+        VStack(spacing: 12) {
+          SectionTitle("Pinned")
+          rows(pinned, true)
+        }
+        if let allTitle, !items.isEmpty {
+          VStack(spacing: 12) {
+            SectionTitle(allTitle)
+            rows(items, false)
+          }
+        } else if !items.isEmpty {
+          rows(items, false)
+        }
       }
     }
   }

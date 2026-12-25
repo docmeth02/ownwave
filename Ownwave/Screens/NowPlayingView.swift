@@ -254,7 +254,8 @@ struct NowPlayingView: View {
 
 /// The player: cover, song, scrubber, transport, the row of shuffle, rating
 /// and repeat, and why the mix picked the song, under a header with the
-/// queue's source. Every arrangement shows these same parts.
+/// queue's source. Every arrangement shows these same parts; the wide ones
+/// add the volume slider where there is room.
 private struct PlayerPage: View {
   enum Style {
     /// The pager's first page, which ends in a peek at Up Next.
@@ -276,6 +277,16 @@ private struct PlayerPage: View {
   @ObservedObject private var mixes = RecommendationLog.shared
   @Environment(\.palette) private var palette
 
+  /// Whether the volume slider is under the controls; see `fitVolume`.
+  @State private var showsVolume = false
+
+  /// Between the cover and each control of a column.
+  private static let columnSpacing: CGFloat = 18
+  /// The least cover beside the volume slider: three quarters of the
+  /// design's beside the queue, about what an 11-inch iPad's landscape
+  /// window leaves it.
+  private static let leastCoverWithVolume: CGFloat = 300
+
   var body: some View {
     switch style {
     case .page(let isPastPeek, let showQueue):
@@ -289,11 +300,22 @@ private struct PlayerPage: View {
     case .column, .wide:
       VStack(spacing: 0) {
         header
-        CoverColumn(spacing: 18) { parts }
-          .padding(.top, 18)
+        CoverColumn(spacing: Self.columnSpacing) { parts }
+          .padding(.top, Self.columnSpacing)
           .frame(maxHeight: .infinity)
       }
     }
+  }
+
+  /// The volume slider joins the controls of a column beside or over the
+  /// queue while the cover keeps `leastCoverWithVolume` with it; a shorter
+  /// window leaves the room to the cover, since the column fits its
+  /// controls by shrinking the cover. Judged on the cover as laid out, with
+  /// the slider or without it, so a choice once made holds.
+  private func fitVolume(coverSide side: CGFloat) {
+    guard !isPage, VolumeSlider.isAvailable else { return }
+    let room = VolumeSlider.height + Self.columnSpacing
+    showsVolume = side - (showsVolume ? 0 : room) >= Self.leastCoverWithVolume
   }
 
   /// The cover's largest side: a narrow column's, the design's beside the
@@ -311,6 +333,11 @@ private struct PlayerPage: View {
       .aspectRatio(1, contentMode: .fit)
       .frame(maxWidth: coverSide)
       .shadow(color: .black.opacity(0.35), radius: 25, y: 24)
+      .onGeometryChange(for: CGFloat.self) {
+        $0.size.width
+      } action: {
+        fitVolume(coverSide: $0)
+      }
     titleRow
     if player.isLiveRadio {
       Text("Live")
@@ -329,6 +356,7 @@ private struct PlayerPage: View {
       utilityRow
       reason
     }
+    if showsVolume { VolumeSlider() }
   }
 
   /// A station is neither queued nor liked like a song, so it has no •••

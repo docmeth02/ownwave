@@ -116,8 +116,7 @@ struct TasteView: View {
         openLiked: { openLibrary(.liked) }, open: { segment = $0 })
     case .top:
       list(
-        isEmpty: summary.top.isEmpty, empty: "No plays in the last 60 days yet.",
-        systemImage: "chart.bar"
+        isEmpty: summary.top.isEmpty, empty: .noRecentPlays, systemImage: "chart.bar"
       ) {
         ForEach(Array(summary.top.enumerated()), id: \.element.id) { rank, artist in
           TopRow(rank: rank + 1, artist: artist)
@@ -266,11 +265,17 @@ struct TasteView: View {
   }
 }
 
+extension String {
+  fileprivate static let noRecentPlays = "No plays in the last 60 days yet."
+}
+
 /// A Top row: rank, artist and plays; it opens the artist when the library
 /// knows it.
 private struct TopRow: View {
   let rank: Int
   let artist: TasteSummary.TopArtist
+  /// Lower in Profile's Top artists card, which lists eight on a card.
+  var height: CGFloat = 56
 
   @Environment(\.palette) private var palette
 
@@ -294,13 +299,14 @@ private struct TopRow: View {
         .font(.rowSubtitle.monospacedDigit())
         .foregroundStyle(palette.secondary)
     }
-    .frame(minHeight: 56)
+    .frame(minHeight: height)
     .contentShape(Rectangle())
   }
 }
 
-/// The Profile segment: the recipe, the sound of the last 60 days and the
-/// counts that open the other segments.
+/// The Profile segment: the recipe, the sound of the last 60 days (in a
+/// wide column with the top artists beside it) and the counts that open the
+/// other segments.
 private struct TasteProfile: View {
   let summary: TasteSummary
   let likedCount: Int
@@ -311,7 +317,8 @@ private struct TasteProfile: View {
   @Environment(\.contentWidth) private var width
 
   var body: some View {
-    // A wide column pairs the cards, each pair as tall as its taller card.
+    // A wide column pairs the cards, each pair as tall as its taller card,
+    // and lines up the counts under them.
     if PageLayout.isWide(width) {
       VStack(spacing: 16) {
         Columns(spacing: 16) {
@@ -322,17 +329,12 @@ private struct TasteProfile: View {
         Columns(ratio: 1.35, spacing: 16) {
           soundCard(isWide: true)
         } trailing: {
-          VStack(spacing: 12) {
-            HStack(spacing: 12) {
-              stats[0]
-              stats[1]
-            }
-            HStack(spacing: 12) {
-              stats[2]
-              stats[3]
-            }
-          }
+          topCard
         }
+        HStack(spacing: 12) {
+          ForEach(stats.indices, id: \.self) { stats[$0] }
+        }
+        .fixedSize(horizontal: false, vertical: true)
       }
     } else {
       VStack(spacing: 12) {
@@ -382,15 +384,46 @@ private struct TasteProfile: View {
           .foregroundStyle(palette.secondary)
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(.horizontal, 2)
+      } else if isWide {
+        // As tall as the Top artists card beside it.
+        Treemap(artists: artists).frame(minHeight: 260, maxHeight: .infinity)
       } else {
-        Treemap(artists: artists)
-          .frame(maxWidth: isWide ? nil : 338)
-          .frame(height: isWide ? 260 : 220)
+        Treemap(artists: artists).frame(maxWidth: 338).frame(height: 220)
       }
     }
     .padding(EdgeInsets(top: 18, leading: 16, bottom: 16, trailing: 16))
     .tasteCard(fillsHeight: isWide)
   }
+
+  /// The artists Top lists first, beside Your sound in a wide column;
+  /// See all opens Top.
+  private var topCard: some View {
+    VStack(spacing: 4) {
+      SectionTitle("Top artists") {
+        if !summary.top.isEmpty { Button("See all") { open(.top) }.seeAllStyle() }
+      }
+      if summary.top.isEmpty {
+        Text(String.noRecentPlays)
+          .font(.rowSubtitle)
+          .foregroundStyle(palette.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 4)
+          .padding(.top, 6)
+      } else {
+        VStack(spacing: 0) {
+          ForEach(Array(summary.top.prefix(Self.topShown).enumerated()), id: \.element.id) {
+            rank, artist in
+            if rank > 0 { palette.hairline.frame(height: 1) }
+            TopRow(rank: rank + 1, artist: artist, height: 44)
+          }
+        }
+      }
+    }
+    .padding(EdgeInsets(top: 18, leading: 16, bottom: 8, trailing: 16))
+    .tasteCard(fillsHeight: true)
+  }
+
+  private static let topShown = 8
 }
 
 extension View {
@@ -727,7 +760,7 @@ private struct StatTile: View {
           // The narrowest wide column leaves a tile less than its label.
           .minimumScaleFactor(0.8)
       }
-      // Fills a tile stretched to the cards beside the stats.
+      // Fills a tile stretched to the tallest of its row.
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .padding(16)
       .background(palette.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))

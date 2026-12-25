@@ -253,26 +253,42 @@ class StreamCacheManager {
   /// Media ids with a ready copy at any bitrate: what plays without the
   /// server. Unlike `cachedFileURL`, it touches no record.
   func readyMediaFileIds() -> Set<String> {
-    Set(
-      CoreDataManager.shared.getRecordsByEntity(entity: CacheEntity.self)
-        .filter { $0.state == State.ready.rawValue }.compactMap(\.mediaFileId))
+    Set(readyRecords().compactMap(\.mediaFileId))
   }
 
   func getCachedSongs() -> [Song] {
     let sortDescriptor = NSSortDescriptor(key: "lastAccessedAt", ascending: false)
-    let records = CoreDataManager.shared.getRecordsByEntity(
-      entity: CacheEntity.self, sortDescriptors: [sortDescriptor])
 
     // The most recently played copy of each song.
     var seen = Set<String>()
     return
-      records
-      .filter { $0.state == State.ready.rawValue && $0.title != nil }
+      readyRecords(sortedBy: [sortDescriptor])
+      .filter { $0.title != nil }
       .filter { record in
         guard let id = record.mediaFileId else { return false }
         return seen.insert(id).inserted
       }
       .map { Song(from: $0) }
+  }
+
+  /// The ready records whose copy is in the cache folder, read with one
+  /// listing of it. Main thread. The system empties Caches under storage
+  /// pressure while their records stay; they are only left out here, since
+  /// a read writes nothing, and the next launch's `reconcile` drops them.
+  private func readyRecords(sortedBy sortDescriptors: [NSSortDescriptor] = []) -> [CacheEntity] {
+    Self.readyWithFiles(
+      CoreDataManager.shared.getRecordsByEntity(
+        entity: CacheEntity.self, sortDescriptors: sortDescriptors),
+      in: cacheDirectory)
+  }
+
+  /// The `records` that are ready with their file in `directory`; none
+  /// while it cannot be listed.
+  static func readyWithFiles(_ records: [CacheEntity], in directory: URL) -> [CacheEntity] {
+    let names = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+    return records.filter { record in
+      record.state == State.ready.rawValue && record.filePath.map(names.contains) == true
+    }
   }
 
   func setCurrentlyPlaying(mediaFileId: String) {
@@ -331,8 +347,7 @@ class StreamCacheManager {
 
   func calculateCacheSize() async -> Int64 {
     return await MainActor.run {
-      let records = CoreDataManager.shared.getRecordsByEntity(entity: CacheEntity.self)
-      return records.filter { $0.state == State.ready.rawValue }.reduce(0) { $0 + $1.fileSize }
+      readyRecords().reduce(0) { $0 + $1.fileSize }
     }
   }
 
@@ -398,10 +413,9 @@ class StreamCacheManager {
     let maxSize = UserDefaultsManager.streamCacheMaxSize
     guard maxSize > 0 else { return }
 
-    let sortDescriptor = NSSortDescriptor(key: "lastAccessedAt", ascending: true)
-    let ready = CoreDataManager.shared.getRecordsByEntity(
-      entity: CacheEntity.self, sortDescriptors: [sortDescriptor]
-    ).filter { $0.state == State.ready.rawValue }
+    // Copies the system purged take no room; counted, they would cost real
+    // ones their place.
+    let ready = readyRecords(sortedBy: [NSSortDescriptor(key: "lastAccessedAt", ascending: true)])
     let playing: String? = syncQueue.sync { currentlyPlayingSongId }
     guard
       let victims = Self.victims(

@@ -13,6 +13,7 @@ struct PlayerDefaults {
   let store: UserDefaults
 
   private static let shuffleOrderKey = "queueShuffleOrder"
+  private static let startedShuffledKey = "queueStartedShuffled"
 
   var queueActiveIdx: Int {
     get { store.integer(forKey: UserDefaultsKeys.queueActiveIdx) }
@@ -50,6 +51,19 @@ struct PlayerDefaults {
         store.set(newValue, forKey: Self.shuffleOrderKey)
       } else {
         store.removeObject(forKey: Self.shuffleOrderKey)
+      }
+    }
+  }
+
+  /// Whether the stored queue was started in a shuffled order (an album's
+  /// Shuffle), which its rows and the shuffle order do not tell.
+  var startedShuffled: Bool {
+    get { store.bool(forKey: Self.startedShuffledKey) }
+    nonmutating set {
+      if newValue {
+        store.set(true, forKey: Self.startedShuffledKey)
+      } else {
+        store.removeObject(forKey: Self.startedShuffledKey)
       }
     }
   }
@@ -102,6 +116,7 @@ extension PlayerViewModel {
     var normalizeVolume: () -> Bool
     /// In dB.
     var volumeBoost: () -> Double
+    var normalizeMode: () -> Loudness.Mode
     var activateAudio: (@escaping (Bool, Error?) -> Void) -> Void
     var keepsStartThroughInterruptions: Bool
     /// The port types of the outputs of the current route.
@@ -124,8 +139,9 @@ extension PlayerViewModel {
     var recordHeard: (QueueEntity, PlaybackOrigin, _ listenedSeconds: Double) -> Void
     var recordSkip: (QueueEntity, PlaybackOrigin, _ listenedSeconds: Double) -> Void
     var siriTarget: SiriTarget
-    /// The song's level in dB for "Normalize volume", nil when unknown.
-    var gain: (_ songId: String) -> Double?
+    /// The song's level for "Normalize volume", its album's when asked for
+    /// and known; nil when unknown.
+    var gain: (_ songId: String, _ album: Bool) -> Loudness.Gain?
     /// The album's cover on the device, empty for none.
     var coverPath: (_ albumId: String) -> String
     /// That cover fetched into the cache, nil when it cannot be.
@@ -154,6 +170,7 @@ extension PlayerViewModel {
       keepPlaying: { UserDefaultsManager.keepPlaying },
       normalizeVolume: { UserDefaultsManager.normalizeVolume },
       volumeBoost: { Double(UserDefaultsManager.volumeBoost) },
+      normalizeMode: { UserDefaultsManager.normalizeMode },
       activateAudio: AppPlatform.activateAudio,
       keepsStartThroughInterruptions: AppPlatform.keepsStartThroughInterruptions,
       routeOutputs: {
@@ -193,7 +210,7 @@ extension PlayerViewModel {
         publish: { NowPlayingTarget.publish($0, isLiveRadio: $1) },
         clear: { NowPlayingTarget.current = nil },
         current: { NowPlayingTarget.current }),
-      gain: { Loudness.shared.gain(for: $0) },
+      gain: { Loudness.shared.gain(for: $0, album: $1) },
       coverPath: { DownloadStore.coverURL(albumId: $0) },
       fetchCover: { await CoverArtCacheManager.shared.coverPath(albumId: $0) },
       starred: { await LibraryAPI.isStarred(songId: $0) },

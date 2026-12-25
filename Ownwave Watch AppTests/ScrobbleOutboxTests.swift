@@ -162,7 +162,7 @@ final class ScrobbleOutboxTests: XCTestCase {
 
     // The next chance sends it again; once delivered the delay starts over.
     triggers.send()
-    await settle()
+    await settle { sends.count == 2 }
     XCTAssertEqual(sends.map(\.songId), ["a", "a"])
     await answer(1, .success(()))
     XCTAssertTrue(storedRows.isEmpty)
@@ -687,7 +687,7 @@ final class ScrobbleOutboxTests: XCTestCase {
     makeOutbox()
     serverLog = [logged(listen)]
     triggers.send()
-    await settle()
+    await settle { storedRows.isEmpty }
     XCTAssertEqual(lookups, [window(listen)])
     XCTAssertEqual(sends.count, 1)
     XCTAssertTrue(storedRows.isEmpty)
@@ -703,7 +703,7 @@ final class ScrobbleOutboxTests: XCTestCase {
 
     serverLog = [logged(listen)]
     triggers.send()
-    await settle()
+    await settle { storedRows.isEmpty }
     XCTAssertEqual(lookups, [window(listen)])
     XCTAssertEqual(sends.count, 1)
     XCTAssertTrue(storedRows.isEmpty)
@@ -843,7 +843,7 @@ final class ScrobbleOutboxTests: XCTestCase {
 
     lookupFailure = AFError.responseValidationFailed(reason: .unacceptableStatusCode(code: 500))
     triggers.send()
-    await settle()
+    await settle { sends.count == 2 }
     XCTAssertEqual(sends.map(\.songId), ["a", "a"])
     XCTAssertTrue(
       RequestLog.shared.entries.contains { $0.text.contains("the play log could not be read") })
@@ -853,7 +853,7 @@ final class ScrobbleOutboxTests: XCTestCase {
     lookupFailure = nil
     serverLog = [logged(listen)]
     triggers.send()
-    await settle()
+    await settle { storedRows.isEmpty }
     XCTAssertEqual(lookups.count, 2)
     XCTAssertEqual(sends.count, 2)
     XCTAssertTrue(storedRows.isEmpty)
@@ -865,7 +865,7 @@ final class ScrobbleOutboxTests: XCTestCase {
     await answer(0, .failure(SubsonicError(code: 0, message: "failed")))
 
     triggers.send()
-    await settle()
+    await settle { sends.count == 2 }
     XCTAssertTrue(lookups.isEmpty)
     XCTAssertEqual(sends.map(\.songId), ["a", "a"])
   }
@@ -888,7 +888,7 @@ final class ScrobbleOutboxTests: XCTestCase {
     makeOutbox()
     serverLog = [logged(listen)]
     triggers.send()
-    await settle()
+    await settle { storedRows.isEmpty }
     XCTAssertEqual(lookups, [window(listen)])
     XCTAssertEqual(sends.count, 1)
     XCTAssertTrue(storedRows.isEmpty)

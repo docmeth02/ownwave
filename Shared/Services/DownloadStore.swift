@@ -51,6 +51,8 @@ enum DownloadStore {
     }
   }
 
+  /// A collection's download rows as songs, with or without their files:
+  /// `playableNow` keeps those that play without the server.
   static func getSongsByAlbumId(albumId: String) -> [Song] {
     let sortByDiscNumber = NSSortDescriptor(key: "discNumber", ascending: true)
     let sortByTrackNumber = NSSortDescriptor(key: "trackNumber", ascending: true)
@@ -61,6 +63,8 @@ enum DownloadStore {
     ).map(Song.init)
   }
 
+  /// A downloaded playlist's rows as songs in its order, with or without
+  /// their files, as `getSongsByAlbumId` gives an album's.
   static func getPlaylistSongs(playlistId: String) -> [Song] {
     let sortByPosition = NSSortDescriptor(key: "position", ascending: true)
     let sortByTrackNumber = NSSortDescriptor(key: "trackNumber", ascending: true)
@@ -374,10 +378,13 @@ enum DownloadStore {
   }
 
   /// The songs that can play now: all of them while the server answers,
-  /// else those `localMediaFileIds` holds.
-  static func playableNow(_ songs: [Song]) -> [Song] {
-    guard !ConnectivityMonitor.shared.canReachServer else { return songs }
-    let local = localMediaFileIds()
+  /// else those `local` holds, every place of a song a playlist repeats.
+  static func playableNow(
+    _ songs: [Song], serverReachable: Bool = ConnectivityMonitor.shared.canReachServer,
+    local: @autoclosure () -> Set<String> = DownloadStore.localMediaFileIds()
+  ) -> [Song] {
+    guard !serverReachable else { return songs }
+    let local = local()
     return songs.filter { local.contains($0.playbackID) }
   }
 
@@ -451,9 +458,10 @@ enum DownloadStore {
 }
 
 extension [SongEntity] {
-  /// The download rows whose file is on disk: a song is here only with it.
-  func withFiles() -> [SongEntity] {
-    let present = DownloadStore.existing(compactMap(\.fileURL).filter { !$0.isEmpty })
+  /// The download rows whose file is on disk (under `root`): a song is here
+  /// only with it.
+  func withFiles(in root: URL = LocalFileManager.shared.documentsDirectory) -> [SongEntity] {
+    let present = DownloadStore.existing(compactMap(\.fileURL).filter { !$0.isEmpty }, in: root)
     return filter { $0.fileURL.map(present.contains) ?? false }
   }
 }

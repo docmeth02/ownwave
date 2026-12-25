@@ -39,11 +39,14 @@ struct LibraryView: View {
   @EnvironmentObject private var player: PlayerViewModel
   @EnvironmentObject private var albumViewModel: AlbumViewModel
   @EnvironmentObject private var downloadSession: DownloadSession
+  // The lists show their pins on top.
+  @EnvironmentObject private var pins: PinStore
   @ObservedObject private var stars = StarStore.shared
   // The liked songs' marks follow a rating set from a menu.
   @ObservedObject private var ratings = RatingStore.shared
   @Environment(\.palette) private var palette
   @Environment(\.tabBarPlacement) private var barPlacement
+  @Environment(\.contentWidth) private var width
 
   @ObservedObject private var radios = AppModel.shared.radios
   // Kept by the tabs, so Home can open a chip.
@@ -133,12 +136,20 @@ struct LibraryView: View {
           ListHeader(
             count: counted(albumViewModel.albums.count, "album"),
             orders: AlbumOrder.allCases.map { ($0, $0.label) }, order: $albumOrder)
+          // A phone has Search's round button beside its tab bar.
+          if PageLayout.isWide(width) { albumSearchButton }
           albumLayoutButton
         }
         let downloaded = Set(albumViewModel.downloadedAlbums.map(\.id))
-        switch albumLayout {
-        case .grid: AlbumGrid(albums: sortedAlbums, downloaded: downloaded)
-        case .list: albumRows(sortedAlbums, downloaded: downloaded)
+        let pinned = pins.pinned(.album)
+        PinnedList(
+          pinned: sortedAlbums.filter { pinned.contains($0.id) }, items: sortedAlbums,
+          allTitle: "All Albums"
+        ) { albums, _ in
+          switch albumLayout {
+          case .grid: AlbumGrid(albums: albums, downloaded: downloaded, pinned: pinned)
+          case .list: albumRows(albums, downloaded: downloaded, pinned: pinned)
+          }
         }
       }
     case .artists:
@@ -151,17 +162,26 @@ struct LibraryView: View {
           count: counted(artists.count, artistFilter == .all ? "artist" : "album artist"),
           orders: ArtistOrder.allCases.map { ($0, $0.label) }, order: $artistOrder,
           filters: ArtistFilter.allCases.map { ($0, $0.label) }, filter: $artistFilter)
-        if artistOrder == .name, artists.count > Self.lettersAbove {
-          LazyVStack(spacing: 16) {
-            ForEach(artistGroups.value(for: artists, make: artistSections)) { section in
-              VStack(spacing: 8) {
-                SectionTitle(section.letter)
-                artistRows(section.artists, trailing: Chevron())
+        let pinned = pins.pinned(.artist)
+        let isLettered = artistOrder == .name && artists.count > Self.lettersAbove
+        // A pinned artist the filter hides still shows on top.
+        PinnedList(
+          pinned: artistOrder.sorted(albumViewModel.artists.filter { pinned.contains($0.id) }),
+          items: artists,
+          allTitle: isLettered ? nil : artistFilter == .all ? "All Artists" : "Album Artists"
+        ) { artists, isPinnedPart in
+          if isLettered, !isPinnedPart {
+            LazyVStack(spacing: 16) {
+              ForEach(artistGroups.value(for: artists, make: artistSections)) { section in
+                VStack(spacing: 8) {
+                  SectionTitle(section.letter)
+                  artistRows(section.artists, pinned: pinned, trailing: Chevron())
+                }
               }
             }
+          } else {
+            artistRows(artists, pinned: pinned, trailing: Chevron())
           }
-        } else {
-          artistRows(artists, trailing: Chevron())
         }
       }
     case .playlists:
@@ -172,15 +192,24 @@ struct LibraryView: View {
           count: counted(playlists.count, "playlist"),
           orders: PlaylistOrder.allCases.map { ($0, $0.label) }, order: $playlistOrder)
       }
-      LazyPlatter(count: playlists.count + 1) {
-        NewPlaylistRow().platterRow(0)
-        ForEach(Array(playlists.enumerated()), id: \.element.id) { index, playlist in
-          NavigationLink(value: Route.playlist(playlist)) {
-            PlaylistRow(playlist: playlist) { Chevron() }
+      let pinned = pins.pinned(.playlist)
+      PinnedList(
+        pinned: playlists.filter { pinned.contains($0.id) }, items: playlists,
+        allTitle: "All Playlists"
+      ) { playlists, isPinnedPart in
+        let newRows = isPinnedPart ? 0 : 1
+        LazyPlatter(count: playlists.count + newRows) {
+          if !isPinnedPart { NewPlaylistRow().platterRow(0) }
+          ForEach(Array(playlists.enumerated()), id: \.element.id) { index, playlist in
+            NavigationLink(value: Route.playlist(playlist)) {
+              PlaylistRow(playlist: playlist) {
+                if pinned.contains(playlist.id) { PinMark() } else { Chevron() }
+              }
+            }
+            .buttonStyle(.plain)
+            .itemMenu(.playlist(playlist))
+            .platterRow(index + newRows)
           }
-          .buttonStyle(.plain)
-          .itemMenu(.playlist(playlist))
-          .platterRow(index + 1)
         }
       }
       if playlists.isEmpty {
@@ -195,17 +224,26 @@ struct LibraryView: View {
         radios.state, isEmpty: radios.radios.isEmpty, empty: RadiosViewModel.emptyText
       ) {
         ListHeader(count: counted(radios.radios.count, "station"))
-        LazyPlatter(count: radios.radios.count) {
-          ForEach(Array(radios.radios.enumerated()), id: \.element.id) { index, radio in
-            Button {
-              scene.play(radio)
-            } label: {
-              ItemRow(
-                art: .glyph(.radio), title: radio.name, subtitle: .internetRadio, artSize: 46)
+        let pinned = pins.pinned(.radio)
+        PinnedList(
+          pinned: radios.radios.filter { pinned.contains($0.id) }, items: radios.radios,
+          allTitle: "All Radios"
+        ) { radios, _ in
+          LazyPlatter(count: radios.count) {
+            ForEach(Array(radios.enumerated()), id: \.element.id) { index, radio in
+              Button {
+                scene.play(radio)
+              } label: {
+                ItemRow(
+                  art: .glyph(.radio), title: radio.name, subtitle: .internetRadio, artSize: 46
+                ) {
+                  if pinned.contains(radio.id) { PinMark() }
+                }
+              }
+              .buttonStyle(.plain)
+              .itemMenu(.radio(radio))
+              .platterRow(index)
             }
-            .buttonStyle(.plain)
-            .itemMenu(.radio(radio))
-            .platterRow(index)
           }
         }
       }
@@ -214,6 +252,18 @@ struct LibraryView: View {
     case .downloads:
       downloads
     }
+  }
+
+  /// Opens Search on its Albums chip, ready for typing.
+  private var albumSearchButton: some View {
+    Button {
+      scene.requests.send(.search(albums: true))
+    } label: {
+      Image(systemName: "magnifyingglass")
+    }
+    .font(.rowSubtitle.weight(.medium))
+    .foregroundStyle(palette.accent)
+    .accessibilityLabel("Search Albums")
   }
 
   /// Shows the other layout.
@@ -230,17 +280,19 @@ struct LibraryView: View {
     .accessibilityLabel(next == .list ? "Show as List" : "Show as Grid")
   }
 
-  /// Albums as rows with the facts and mark of their tile, made as they
-  /// scroll into view.
-  private func albumRows(_ albums: [Album], downloaded: Set<String>) -> some View {
+  /// Albums as rows with the facts of their tile, made as they scroll into
+  /// view; one of `pinned` trails with its pin.
+  private func albumRows(
+    _ albums: [Album], downloaded: Set<String>, pinned: Set<String>
+  ) -> some View {
     LazyPlatter(count: albums.count) {
       ForEach(Array(albums.enumerated()), id: \.element.id) { index, album in
         NavigationLink(value: Route.album(album)) {
           ItemRow(art: .cover(albumId: album.id), title: album.name, artSize: 46) {
             AlbumLine(
-              text: album.albumArtist, mark: downloaded.contains(album.id) ? .downloaded : nil)
+              text: album.albumArtist, marks: downloaded.contains(album.id) ? [.downloaded] : [])
           } trailing: {
-            Chevron()
+            if pinned.contains(album.id) { PinMark() } else { Chevron() }
           }
         }
         .buttonStyle(.plain)
@@ -265,8 +317,11 @@ struct LibraryView: View {
   /// Above this many artists an A–Z list runs under letter headings.
   private static let lettersAbove = 30
 
-  /// Artists on one platter, made as they scroll into view.
-  private func artistRows(_ artists: [Artist], trailing: some View) -> some View {
+  /// Artists on one platter, made as they scroll into view; one of `pinned`
+  /// trails with its pin.
+  private func artistRows(
+    _ artists: [Artist], pinned: Set<String> = [], trailing: some View
+  ) -> some View {
     LazyPlatter(count: artists.count) {
       ForEach(Array(artists.enumerated()), id: \.element.id) { index, artist in
         NavigationLink(value: Route.artist(artist)) {
@@ -274,7 +329,7 @@ struct LibraryView: View {
             art: .artist(artist), title: artist.name,
             subtitle: counted(artist.albumCount, "album"), artSize: 46
           ) {
-            trailing
+            if pinned.contains(artist.id) { PinMark() } else { trailing }
           }
         }
         .buttonStyle(.plain)
@@ -497,7 +552,7 @@ private struct DownloadRow: View {
     return ItemRow(art: .cover(albumId: album.id), title: album.name, artSize: 46) {
       switch status {
       case .failed:
-        Text("Failed · tap to retry or remove").foregroundStyle(Color.destructive)
+        Text("Failed · retry or remove").foregroundStyle(Color.destructive)
       case .downloading(let percent):
         Text(String.downloading(percent: percent))
       case .idle:

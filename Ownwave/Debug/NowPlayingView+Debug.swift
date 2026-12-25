@@ -74,6 +74,27 @@
     }
   }
 
+  // FLO_DEBUG_VOLUME=standin draws a plain track where the volume slider
+  // goes, at its size, since the simulator draws no system slider.
+  extension VolumeSlider {
+    static let debugStandIn = ProcessInfo.processInfo.environment["FLO_DEBUG_VOLUME"] == "standin"
+
+    static func debugTrack(_ palette: Palette) -> some View {
+      GeometryReader { proxy in
+        ZStack(alignment: .leading) {
+          Capsule().fill(palette.surface2).frame(height: 4)
+          Capsule().fill(palette.accent).frame(width: proxy.size.width * 0.6, height: 4)
+          Circle()
+            .fill(.white)
+            .frame(width: 22, height: 22)
+            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+            .offset(x: proxy.size.width * 0.6 - 11)
+        }
+        .frame(maxHeight: .infinity)
+      }
+    }
+  }
+
   /// Once per launch: the list is built again when the arrangement changes.
   @MainActor private enum DebugUpNextAction {
     static var hasRun = false
