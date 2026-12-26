@@ -367,14 +367,17 @@ enum DownloadStore {
     return ids.mapValues(\.count)
   }
 
+  /// Media ids of every downloaded song whose file is here.
+  static func downloadedMediaFileIds() -> Set<String> {
+    Set(
+      CoreDataManager.shared.getRecordsByEntity(entity: SongEntity.self).withFiles()
+        .compactMap(\.mediaFileId))
+  }
+
   /// Media ids that play without the server: downloaded with their file
   /// here, or stream cached.
   static func localMediaFileIds() -> Set<String> {
-    Set(
-      CoreDataManager.shared.getRecordsByEntity(entity: SongEntity.self).withFiles()
-        .compactMap(\.mediaFileId)
-    )
-    .union(StreamCacheManager.shared.readyMediaFileIds())
+    downloadedMediaFileIds().union(StreamCacheManager.shared.readyMediaFileIds())
   }
 
   /// The songs that can play now: all of them while the server answers,

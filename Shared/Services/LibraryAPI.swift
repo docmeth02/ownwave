@@ -74,6 +74,16 @@ enum LibraryAPI {
     return (starred.songs, starred.collections)
   }
 
+  /// The song's lyrics in the best form the server has, nil when it has
+  /// none. `enhanced` asks for word times, which an older server ignores.
+  static func getLyrics(songId: String) async throws -> Lyrics? {
+    let response: DataResponse<SubsonicEnvelope<LyricsList>, AFError> =
+      await APIManager.shared.subsonicRequest(
+        endpoint: API.SubsonicEndpoint.getLyricsBySongId,
+        parameters: ["id": songId, "enhanced": "true"])
+    return try response.result.get().payload { Lyrics.pick(from: $0?.structuredLyrics ?? []) }
+  }
+
   /// An album's songs in its track order.
   static func getSongFromAlbum(id: String) async throws -> [Song] {
     let songs: [Song] = try await ndList(
