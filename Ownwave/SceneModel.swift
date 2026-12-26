@@ -15,6 +15,9 @@ final class SceneModel: ObservableObject {
   /// Now Playing shows Up Next: the pager's second page, or the panel under
   /// the player opened.
   @Published var showsQueue = false
+  /// Now Playing shows the lyrics, over the cover or over a wide window's Up
+  /// Next panel, for every song until they are put away.
+  @Published var showsLyrics = false
   /// Settings as a sheet, in a regular width window.
   @Published var isSettingsPresented = false
   /// A playlist editor's sheet and what it opens with.
@@ -178,7 +181,13 @@ final class SceneModel: ObservableObject {
   func showNowPlaying(queue: Bool = false) {
     guard takeOver() else { return }
     showsQueue = queue
+    // They would lie over the queue in a wide window.
+    if queue { showsLyrics = false }
     isNowPlayingPresented = true
+  }
+
+  func toggleLyrics() {
+    withAnimation(NowPlayingView.turn) { showsLyrics.toggle() }
   }
 
   /// Starts the tour at `step`, unless another window shows it.
