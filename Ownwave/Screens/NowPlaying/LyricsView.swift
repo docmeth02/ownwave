@@ -15,9 +15,12 @@ struct LyricsView: View {
   var close: (() -> Void)?
 
   @EnvironmentObject private var player: PlayerViewModel
-  /// Nil while the first answer is on its way.
+  /// Nil while an answer is on its way.
   @State private var answer: LyricsStore.Answer?
   @State private var canReachServer = ConnectivityMonitor.shared.canReachServer
+  /// Counted up to ask again: at Try Again, and when the server comes
+  /// within reach or goes out of it.
+  @State private var loads = 0
 
   var body: some View {
     Group {
@@ -29,15 +32,19 @@ struct LyricsView: View {
       case .noLyrics:
         StateView(kind: .empty("No lyrics for this song"), systemImage: Glyph.lyrics)
       case .unavailable where canReachServer:
-        StateView(kind: .error("Could not load the lyrics") { Task { await load() } })
+        StateView(kind: .error("Could not load the lyrics") { loads += 1 })
       case .unavailable:
         StateView(kind: .empty(.notAvailableOffline), systemImage: Glyph.lyrics)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .onReceive(ConnectivityMonitor.shared.canReachServerChanges) { canReachServer = $0 }
-    // Asks again once the server answers: a kept answer returns at once.
-    .task(id: canReachServer) { await load() }
+    .onReceive(ConnectivityMonitor.shared.canReachServerChanges) { reachable in
+      guard reachable != canReachServer else { return }
+      canReachServer = reachable
+      loads += 1
+    }
+    // A kept answer returns at once.
+    .task(id: loads) { await load() }
   }
 
   private func load() async {

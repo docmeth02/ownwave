@@ -161,7 +161,8 @@ final class LyricsStore {
         // answer reports passes.
         let reason = (error as? SubsonicError).map { "code \($0.code)" }
         RequestLog.shared.note("lyrics of \(songId): \(reason ?? error.localizedDescription)")
-        self.failed.insert(songId)
+        // Not for an account that has signed out since.
+        if environment.sessionEpoch() == epoch { self.failed.insert(songId) }
         return nil
       }
       // Asked by an account that has signed out since.
