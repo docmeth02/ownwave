@@ -12,10 +12,10 @@ The app for iPhone, iPad and Mac plays the same library and adds downloads, play
 
 ![Home, an album, Up Next and the library on the watch](docs/images/watch.png)
 
-**Try it.** A public TestFlight is on the way: the first build is with Apple for review, and the link goes here as soon as it is through. You need Navidrome 0.64 or newer and iOS, iPadOS or macOS 26, or watchOS 10. Something broken? Open an issue and attach the log from Settings > Diagnostics.
+**Try it.** A public TestFlight is on the way: the first build is with Apple for review, and the link goes here as soon as it is through. The Mac app is on the [releases page](https://github.com/docmeth02/ownwave/releases), signed and notarized. You need Navidrome 0.64 or newer and iOS, iPadOS or macOS 26, or watchOS 10. Something broken? Open an issue and attach the log from Settings > Diagnostics.
 
 **Build it.** Open `Ownwave.xcodeproj` in Xcode 27 and run the "Ownwave" scheme, which brings the watch app and the widgets along. CarPlay and the widgets' App Group need their entitlements on your own developer team.
 
-**Read more.** [What Ownwave does](docs/features.md) in detail, and [how the smart mixes pick their songs](docs/smart-mixes.md).
+**Read more.** [What Ownwave does](docs/features.md) in detail, [how the smart mixes pick their songs](docs/smart-mixes.md), and [what is new](CHANGELOG.md) in each build.
 
 Ownwave started as a fork of [flo](https://github.com/kepelet/flo) by Kelompok Penerbang Walet and keeps its MIT license. Thanks for the head start!

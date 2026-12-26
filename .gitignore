@@ -63,3 +63,6 @@ fastlane/test_output
 
 # macOS
 .DS_Store
+
+# The notarized Mac app scripts/release.sh leaves for the GitHub release
+dist/

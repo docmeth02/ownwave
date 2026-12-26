@@ -1,11 +1,15 @@
 #!/bin/bash
 # Bumps the build number, tests, archives and uploads Ownwave to TestFlight,
 # the iOS archive (iPhone, iPad and the watch) and then the Mac's, and commits
-# the bump and moves the testflight branch. Pushing stays manual.
+# the bump and moves the testflight branch. The Mac's archive is also signed
+# with a Developer ID and notarized, for the copy on GitHub, which lands in
+# dist/. Pushing stays manual, and scripts/github-release.sh publishes after it.
 #
 #   scripts/release.sh            release from main
 #   scripts/release.sh --dry-run  everything up to the uploads, the Mac package
 #                                 exported into a folder, then undo the bump
+#
+# CHANGELOG.md must hold the entry of the build about to be made.
 #
 # The App Store Connect API key is read from ~/.appstoreconnect/flo-release.env
 # (ASC_KEY_PATH, ASC_KEY_ID, ASC_ISSUER_ID), which never enters the repo.
@@ -42,6 +46,11 @@ build=$((current + 1))
 [[ $(grep -c "CURRENT_PROJECT_VERSION = $current;" "$project") \
   -eq $(grep -c "CURRENT_PROJECT_VERSION = " "$project") ]] \
   || fail "expected every CURRENT_PROJECT_VERSION to be $current"
+
+version=$(grep -m1 -o 'MARKETING_VERSION = [0-9.]*' "$project" | grep -o '[0-9.]*$')
+# The GitHub release takes its text from the changelog, so the entry comes first.
+grep -q "^## Build $build\$" CHANGELOG.md \
+  || fail "CHANGELOG.md has no entry \"## Build $build\""
 
 # A source file missing from a target would show only as tests that never
 # ran or as a failed archive.
@@ -109,6 +118,16 @@ for path in "ownwave.xcarchive/Ownwave.app/Ownwave" \
   fi
 done
 
+echo "release: signing the Mac app for download"
+# With a Developer ID, for the copy on GitHub. Before the uploads, so that a
+# missing or expired certificate stops the release while nothing has gone up.
+log="$work/export-direct.log"
+xcodebuild -exportArchive -archivePath "$work/ownwave-mac.xcarchive" \
+  -exportOptionsPlist scripts/export-developer-id.plist -exportPath "$work/export-direct" \
+  "${auth[@]}" >"$log" 2>&1 || fail "the Mac app for download was not signed, see $log"
+app="$work/export-direct/Ownwave.app"
+[[ -d "$app" ]] || fail "no Ownwave.app in $work/export-direct"
+
 if $dry_run; then
   # What a real run uploads goes into a folder, so the Mac's signing and
   # package are proved before a release.
@@ -172,5 +191,19 @@ xcodebuild -exportArchive -archivePath "$work/ownwave-mac.xcarchive" \
   "shows the Mac's build $build, upload $work/ownwave-mac.xcarchive by hand with" \
   "scripts/export.plist"
 echo "release: build $build uploaded for the Mac"
+
+echo "release: notarizing the Mac app for download"
+download="dist/Ownwave-$version-$build-mac.zip"
+late="build $build is on TestFlight, but the Mac app for download is not ready"
+log="$work/notarize.log"
+ditto -c -k --keepParent "$app" "$work/notarize.zip" || fail "$late: cannot pack $app"
+xcrun notarytool submit "$work/notarize.zip" --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" \
+  --issuer "$ASC_ISSUER_ID" --wait >"$log" 2>&1 || fail "$late, see $log"
+grep -q "status: Accepted" "$log" || fail "$late: Apple did not accept it, see $log"
+# The ticket goes into the app itself, so it opens on a Mac that is offline.
+xcrun stapler staple "$app" >>"$log" 2>&1 || fail "$late: no ticket stapled, see $log"
+mkdir -p dist
+ditto -c -k --keepParent "$app" "$download" || fail "$late: cannot write $download"
+echo "release: $download is ready; push main, then run scripts/github-release.sh"
 # Kept until here: a failure's message points at its log in it.
 rm -rf "$work"
