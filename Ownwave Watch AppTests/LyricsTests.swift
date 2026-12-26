@@ -321,6 +321,26 @@ final class LyricsStoreTests: XCTestCase {
     XCTAssertNil(store.kept(for: "s"))
   }
 
+  /// The next account's request is its own, not the one still out for the
+  /// account before.
+  func testALogoutDropsTheRequestsUnderWay() async throws {
+    let server = Server()
+    let store = try makeStore(server)
+    server.answers["s"] = .success(Self.text("la"))
+    var next: LyricsStore.Answer?
+    server.meanwhile = {
+      server.meanwhile = {}
+      server.epoch += 1
+      store.clear()
+      Task { next = await store.lyrics(for: "s") }
+    }
+    let first = await store.lyrics(for: "s")
+    await settle { next != nil }
+    XCTAssertEqual(first, .unavailable)
+    XCTAssertEqual(next, .found(Self.text("la")))
+    XCTAssertEqual(server.asked, ["s", "s"])
+  }
+
   func testTwoCallersShareOneRequest() async throws {
     let server = Server()
     let store = try makeStore(server)

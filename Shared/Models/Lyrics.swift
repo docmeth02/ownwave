@@ -112,8 +112,8 @@ extension Lyrics {
 
   /// The line cut at its cues: each word runs from its first byte to the
   /// next word's, the first from the line's start and the last to its end.
-  /// Nil when the cues are not about this text, out of order, or cut inside
-  /// a character.
+  /// Nil when the cues are not about this text, out of order, or start
+  /// inside a character.
   private static func words(
     of text: String, cues: LyricsList.Entry.CueLine, seconds: (Double) -> Double, lineEnd: Double?
   ) -> [Word]? {

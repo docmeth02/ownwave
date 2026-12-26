@@ -156,7 +156,8 @@ final class LyricsStore {
     }
     asking[songId] = task
     let answer = await task.value
-    asking[songId] = nil
+    // A logout meanwhile dropped it, and the next account may have asked.
+    if asking[songId] == task { asking[songId] = nil }
     return answer
   }
 
@@ -170,9 +171,12 @@ final class LyricsStore {
     isFolderFlagged = true
   }
 
-  /// A run under way ends by itself: the session it asks for is over.
-  private func clear() {
+  /// The logout: every kept answer goes. A run under way ends by itself,
+  /// since the session it asks for is over.
+  func clear() {
     isFillWanted = false
+    // Their answers are not kept, and the next account asks for itself.
+    asking = [:]
     try? FileManager.default.removeItem(at: environment.folder)
     isFolderFlagged = false
   }
