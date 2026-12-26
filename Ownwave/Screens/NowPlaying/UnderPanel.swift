@@ -55,10 +55,8 @@ struct UnderPanel: View {
 
   private var header: some View {
     VStack(spacing: 8) {
-      Capsule()
-        .fill(palette.secondary.opacity(0.45))
-        .frame(width: 40, height: 5)
-      HStack(alignment: .firstTextBaseline) { PanelTitle(detail: summary) }
+      PanelHandle()
+      HStack(alignment: .firstTextBaseline) { PanelTitle(title: "Up Next", detail: summary) }
     }
     .padding(.top, 10)
     .padding(.horizontal, UpNextPanel.margin)
@@ -110,15 +108,27 @@ struct UnderPanel: View {
   }
 }
 
-/// "Up Next" and a line about the queue, spread across an Up Next panel's
-/// title row; the row brings its alignment and what follows them.
+/// The bar on top of a panel that a pull down closes.
+struct PanelHandle: View {
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    Capsule()
+      .fill(palette.secondary.opacity(0.45))
+      .frame(width: 40, height: 5)
+  }
+}
+
+/// "Up Next" or "Lyrics" and a line about what the panel shows, spread
+/// across its title row; the row brings its alignment and what follows them.
 struct PanelTitle: View {
+  let title: String
   let detail: String
 
   @Environment(\.palette) private var palette
 
   var body: some View {
-    Text("Up Next").font(.sectionTitle)
+    Text(title).font(.sectionTitle)
     Spacer(minLength: 8)
     Text(detail).font(.meta).foregroundStyle(palette.secondary).lineLimit(1)
   }

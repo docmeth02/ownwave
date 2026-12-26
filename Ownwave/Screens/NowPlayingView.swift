@@ -157,7 +157,7 @@ struct NowPlayingView: View {
         .gesture(closeDrag)
       VStack(spacing: 0) {
         HStack(spacing: 8) {
-          PanelTitle(detail: player.upNextSource)
+          PanelTitle(title: "Up Next", detail: player.upNextSource)
           RoutePicker()
           SongMenu(song: song)
         }
