@@ -64,7 +64,7 @@ struct CircleButtonStyle: ButtonStyle {
   }
 }
 
-/// A 40 pt round glass button: the chevrons and the song's •••.
+/// A 40 pt round glass button: the chevrons, the lyrics and the song's •••.
 struct GlassCircle: View {
   let systemImage: String
   let action: () -> Void

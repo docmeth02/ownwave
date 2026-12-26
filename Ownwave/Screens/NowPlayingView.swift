@@ -130,7 +130,8 @@ struct NowPlayingView: View {
       PlayerPage(
         song: song, tint: tint,
         style: .page(
-          isPastPeek: drag > Self.threshold, showsLyrics: showsLyrics,
+          // Behind the queue's page they would go on asking and redrawing.
+          isPastPeek: drag > Self.threshold, showsLyrics: showsLyrics && !scene.showsQueue,
           showQueue: { show(queue: true) }),
         close: { dismiss() }
       )
@@ -181,7 +182,7 @@ struct NowPlayingView: View {
       .accessibilityHidden(showsLyrics)
       .overlay {
         if showsLyrics {
-          LyricsPanel(song: song, close: scene.toggleLyrics) { panelActions(song) }
+          LyricsPanel(song: song, close: hideLyrics) { panelActions(song) }
         }
       }
     }
@@ -219,22 +220,22 @@ struct NowPlayingView: View {
         if isOpen {
           Color.black.opacity(0.3)
             .ignoresSafeArea()
-            .onTapGesture { showsLyrics ? scene.toggleLyrics() : show(queue: false) }
+            .onTapGesture { showsLyrics ? hideLyrics() : show(queue: false) }
             .transition(.opacity)
         }
       }
       .overlay(alignment: .bottom) {
         if hasQueue {
-          UnderPanel(
-            tint: tint, backdrop: backdropTop, isOpen: scene.showsQueue,
-            openHeight: openHeight, closedHeight: $panelHeight, show: show(queue:)
-          )
-          // Hidden, not gone: the player keeps clear of its height.
-          .opacity(showsLyrics ? 0 : 1)
-          .accessibilityHidden(showsLyrics)
-          .overlay(alignment: .bottom) {
+          ZStack(alignment: .bottom) {
+            UnderPanel(
+              tint: tint, backdrop: backdropTop, isOpen: scene.showsQueue,
+              openHeight: openHeight, closedHeight: $panelHeight, show: show(queue:)
+            )
+            // Hidden, not gone: the player keeps clear of its height.
+            .opacity(showsLyrics ? 0 : 1)
+            .accessibilityHidden(showsLyrics)
             if showsLyrics {
-              LyricsPanel(song: song, close: scene.toggleLyrics) {}
+              LyricsPanel(song: song, close: hideLyrics) {}
                 .frame(height: openHeight)
             }
           }
@@ -273,6 +274,10 @@ struct NowPlayingView: View {
 
   private func show(queue: Bool) {
     withAnimation(Self.turn) { scene.showsQueue = queue }
+  }
+
+  private func hideLyrics() {
+    scene.show(lyrics: false)
   }
 
   /// The design's resistance: the farther the finger, the less the player
@@ -372,6 +377,7 @@ private struct PlayerPage: View {
         fitVolume(coverSide: $0)
       }
       .opacity(showsLyrics ? 0 : 1)
+      .accessibilityHidden(showsLyrics)
       .overlay {
         if showsLyrics {
           LyricsView(songId: song.id ?? "", font: .lyrics).id(song.objectID)

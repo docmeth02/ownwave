@@ -119,6 +119,7 @@ final class SceneModel: ObservableObject {
   /// was the signed-out account's.
   private func signedOut() {
     tour = nil
+    showsLyrics = false
     closePresentations()
     dismissToast()
   }
@@ -186,14 +187,16 @@ final class SceneModel: ObservableObject {
     isNowPlayingPresented = true
   }
 
-  func toggleLyrics() {
-    withAnimation(NowPlayingView.turn) { showsLyrics.toggle() }
+  func show(lyrics: Bool) {
+    withAnimation(NowPlayingView.turn) { showsLyrics = lyrics }
   }
 
   /// Starts the tour at `step`, unless another window shows it.
   func startTour(at step: TourStep) {
     guard Self.touring == nil || Self.touring === self else { return }
     Self.touring = self
+    // In a wide window they cover what its steps on Now Playing point at.
+    showsLyrics = false
     tour = step
   }
 

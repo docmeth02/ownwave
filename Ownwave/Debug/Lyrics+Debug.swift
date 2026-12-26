@@ -17,7 +17,7 @@
       scene.showsLyrics = true
       guard env["FLO_DEBUG_LYRICS_ACTION"] == "close" else { return }
       try? await Task.sleep(for: .seconds(2))
-      scene.toggleLyrics()
+      scene.show(lyrics: false)
       debugLog("lyrics hook: shown \(scene.showsLyrics), queue \(scene.showsQueue)")
     }
   }
@@ -39,7 +39,7 @@
       let answer: LyricsStore.Answer? =
         switch parts.first {
         case "plain", "synced", "words": .found(debugLyrics(form: parts[0]))
-        case "none": LyricsStore.Answer.none
+        case "none": .noLyrics
         case "offline": .unavailable
         default: nil
         }

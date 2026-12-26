@@ -75,7 +75,8 @@ extension Lyrics {
       .element
   }
 
-  private var rank: Int { hasWords ? 2 : isSynced ? 1 : 0 }
+  /// How much the form shows of when the song is sung.
+  var rank: Int { hasWords ? 2 : isSynced ? 1 : 0 }
 
   init(_ entry: LyricsList.Entry) {
     guard entry.synced else {
@@ -110,6 +111,10 @@ extension Lyrics {
       }, isSynced: true)
   }
 
+  /// How long the last word of the last line is sung where the server does
+  /// not say: nothing follows it to end it.
+  private static let lastWordLength = 0.5
+
   /// The line cut at its cues: each word runs from its first byte to the
   /// next word's, the first from the line's start and the last to its end.
   /// Nil when the cues are not about this text, out of order, or start
@@ -135,8 +140,7 @@ extension Lyrics {
       return Word(
         text: String(text[cuts[place]..<(isLast ? text.endIndex : cuts[place + 1])]),
         start: start,
-        // The last word of a song's last line has nothing after it.
-        end: max(cue.end.map(seconds) ?? next ?? start + 0.5, start))
+        end: max(cue.end.map(seconds) ?? next ?? start + lastWordLength, start))
     }
   }
 }

@@ -18,7 +18,7 @@ final class LyricsStore {
   enum Answer: Equatable {
     case found(Lyrics)
     /// The server has none for the song.
-    case none
+    case noLyrics
     /// Nothing is kept and the server could not be asked.
     case unavailable
   }
@@ -29,7 +29,7 @@ final class LyricsStore {
     var lyrics: Lyrics?
     var askedAt: Date
 
-    var answer: Answer { lyrics.map(Answer.found) ?? .none }
+    var answer: Answer { lyrics.map(Answer.found) ?? .noLyrics }
   }
 
   struct Environment {
@@ -53,6 +53,10 @@ final class LyricsStore {
 
   private let environment: Environment
   private var asking: [String: Task<Answer?, Never>] = [:]
+  /// Songs the server failed on since the launch or the last sign-in. The
+  /// downloads' runs leave them out, so one that keeps failing is not asked
+  /// at every wake; showing a song's lyrics always asks.
+  private var failed: Set<String> = []
   private var fill: Task<Void, Never>?
   /// A reason to look at the downloads came up; one during a run starts
   /// another after it.
@@ -65,23 +69,21 @@ final class LyricsStore {
   }
 
   /// Follows what brings lyrics for downloaded songs within reach: a
-  /// finished download, the app coming to the front, the server answering
-  /// again, a sign-in. A logout removes every kept answer.
+  /// finished download, the app coming to the front (as it does at launch),
+  /// the server answering again, a sign-in. A logout removes every kept
+  /// answer.
   func start() {
     let wake: @MainActor () -> Void = { [weak self] in self?.fillDownloads() }
     // An album's songs finish one after another.
     DownloadSession.shared.downloadFinished
       .debounce(for: .seconds(5), scheduler: DispatchQueue.main)
       .sink { _ in wake() }.store(in: &observers)
-    NotificationCenter.default.publisher(for: AppPlatform.didBecomeActive)
-      .receive(on: DispatchQueue.main)
-      .sink { _ in wake() }.store(in: &observers)
-    ConnectivityMonitor.shared.canReachServerChanges.filter { $0 }
-      .receive(on: DispatchQueue.main)
-      .sink { _ in wake() }.store(in: &observers)
+    for name: Notification.Name in [AppPlatform.didBecomeActive, .networkBecameOnline] {
+      NotificationCenter.default.publisher(for: name).receive(on: DispatchQueue.main)
+        .sink { _ in wake() }.store(in: &observers)
+    }
     SessionEvents.onLogin(wake)
     SessionEvents.onLogout { [weak self] in self?.clear() }
-    wake()
   }
 
   /// The kept answer, whatever its age; nil when the song was never asked.
@@ -96,19 +98,25 @@ final class LyricsStore {
     let canAsk = environment.canReachServer()
     if let kept, !canAsk || Self.isFresh(kept, now: environment.now()) { return kept.answer }
     guard canAsk else { return .unavailable }
-    return await ask(songId) ?? kept?.answer ?? .unavailable
+    // Read again: a logout during the request removed what was kept.
+    return await ask(songId) ?? file(songId).load()?.answer ?? .unavailable
   }
 
   static func isFresh(_ kept: Kept, now: Date) -> Bool {
     now.timeIntervalSince(kept.askedAt) < (kept.lyrics == nil ? missAge : lyricsAge)
   }
 
-  /// The downloaded songs never asked about, in a fixed order.
-  static func missing(downloaded: Set<String>, kept: Set<String>) -> [String] {
-    downloaded.subtracting(kept).sorted()
+  /// What a new answer leaves of the kept lyrics: they are not traded for a
+  /// lesser form or for none, which a source that is down for a day answers.
+  static func refreshed(_ old: Lyrics?, by new: Lyrics?) -> Lyrics? {
+    guard let old, (new?.rank ?? -1) < old.rank else { return new }
+    return old
   }
 
-  /// Asks for the lyrics of downloaded songs that have no kept answer.
+  var isFilling: Bool { fill != nil }
+
+  /// Asks for the lyrics of downloaded songs that were never asked about;
+  /// a kept answer is refreshed only when the song's lyrics are shown.
   func fillDownloads() {
     isFillWanted = true
     guard fill == nil else { return }
@@ -123,13 +131,16 @@ final class LyricsStore {
 
   private func fillMissing() async {
     let epoch = environment.sessionEpoch()
-    for songId in Self.missing(downloaded: environment.downloaded(), kept: keptIds()) {
-      // A song the server fails on is left for the next run; the rest goes
-      // on while the server answers at all.
-      guard environment.isSignedIn(), environment.canReachServer(), environment.isInFront(),
-        environment.sessionEpoch() == epoch
-      else { return }
-      _ = await ask(songId)
+    var canAsk: Bool {
+      environment.isSignedIn() && environment.canReachServer() && environment.isInFront()
+        && environment.sessionEpoch() == epoch
+    }
+    guard canAsk else { return }
+    let missing = environment.downloaded().subtracting(keptIds()).subtracting(failed).sorted()
+    for songId in missing {
+      guard canAsk else { return }
+      // Shown, and so asked about, since the run began.
+      if file(songId).load() == nil { _ = await ask(songId) }
     }
   }
 
@@ -146,11 +157,19 @@ final class LyricsStore {
         // The song is not on this server: a download of another account's.
         lyrics = nil
       } catch {
+        // The request log has the transport alone, which a failure the
+        // answer reports passes.
+        let reason = (error as? SubsonicError).map { "code \($0.code)" }
+        RequestLog.shared.note("lyrics of \(songId): \(reason ?? error.localizedDescription)")
+        self.failed.insert(songId)
         return nil
       }
       // Asked by an account that has signed out since.
       guard environment.sessionEpoch() == epoch else { return nil }
-      let kept = Kept(lyrics: lyrics, askedAt: environment.now())
+      self.failed.remove(songId)
+      let kept = Kept(
+        lyrics: Self.refreshed(self.file(songId).load()?.lyrics, by: lyrics),
+        askedAt: environment.now())
       self.keep(kept, for: songId)
       return kept.answer
     }
@@ -177,7 +196,14 @@ final class LyricsStore {
     isFillWanted = false
     // Their answers are not kept, and the next account asks for itself.
     asking = [:]
-    try? FileManager.default.removeItem(at: environment.folder)
+    failed = []
+    do {
+      try FileManager.default.removeItem(at: environment.folder)
+    } catch CocoaError.fileNoSuchFile {
+      // Nothing was kept.
+    } catch {
+      RequestLog.shared.note("lyrics not removed: \(error.localizedDescription)")
+    }
     isFolderFlagged = false
   }
 
@@ -193,10 +219,14 @@ final class LyricsStore {
     return Set(names.compactMap(Self.songId(fileName:)))
   }
 
-  /// An id is the server's and may hold anything; a file name may not.
+  /// An id is the server's and may hold anything; a file name may not, and
+  /// a Mac's volume takes "A" and "a" for one name.
   static func fileName(_ songId: String) -> String {
-    (songId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? songId) + ".json"
+    (songId.addingPercentEncoding(withAllowedCharacters: plainCharacters) ?? songId) + ".json"
   }
+
+  private static let plainCharacters = CharacterSet(
+    charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789")
 
   static func songId(fileName: String) -> String? {
     guard fileName.hasSuffix(".json") else { return nil }

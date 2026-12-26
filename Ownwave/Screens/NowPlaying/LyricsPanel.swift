@@ -5,8 +5,8 @@
 
 import SwiftUI
 
-/// The lyrics over the Up Next panel of a wide window. A tap on its header
-/// and a pull down there or at the text's top close it.
+/// The lyrics over the Up Next panel of a wide window. A pull down on its
+/// header or at the text's top closes it.
 struct LyricsPanel<Actions: View>: View {
   let song: QueueEntity
   let close: () -> Void
@@ -36,15 +36,8 @@ struct LyricsPanel<Actions: View>: View {
         actions
       }
     }
-    .padding(.top, 10)
-    .padding(.horizontal, UpNextPanel.margin)
-    .padding(.bottom, 6)
-    .contentShape(Rectangle())
-    .onTapGesture(perform: close)
-    .gesture(
-      DragGesture(minimumDistance: 10).onEnded {
-        if $0.translation.height > NowPlayingView.threshold / 2 { close() }
-      })
+    .panelHeader()
+    .gesture(UpNextPanel.pull { open in if !open { close() } })
   }
 }
 
@@ -56,7 +49,7 @@ struct LyricsButton: View {
   @Environment(\.palette) private var palette
 
   var body: some View {
-    GlassCircle(systemImage: Glyph.lyrics, action: scene.toggleLyrics)
+    GlassCircle(systemImage: Glyph.lyrics) { scene.show(lyrics: !scene.showsLyrics) }
       .foregroundStyle(scene.showsLyrics ? tint : palette.text)
       .accessibilityLabel("Lyrics")
       .accessibilityAddTraits(scene.showsLyrics ? .isSelected : [])

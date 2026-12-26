@@ -80,7 +80,7 @@ enum LibraryAPI {
     let response: DataResponse<SubsonicEnvelope<LyricsList>, AFError> =
       await APIManager.shared.subsonicRequest(
         endpoint: API.SubsonicEndpoint.getLyricsBySongId,
-        parameters: ["id": songId, "enhanced": "true"])
+        parameters: ["id": songId, "enhanced": "true"], answersSlowly: true)
     return try response.result.get().payload { Lyrics.pick(from: $0?.structuredLyrics ?? []) }
   }
 

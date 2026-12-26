@@ -183,7 +183,7 @@ final class LyricsTests: XCTestCase {
 
     let none = try JSONDecoder().decode(
       LyricsStore.Kept.self, from: Data(#"{"askedAt":788918400}"#.utf8))
-    XCTAssertEqual(none.answer, .none)
+    XCTAssertEqual(none.answer, .noLyrics)
     let plain = try JSONDecoder().decode(
       LyricsStore.Kept.self,
       from: Data(
@@ -198,6 +198,7 @@ final class LyricsStoreTests: XCTestCase {
   private final class Server {
     var answers: [String: Result<Lyrics?, Error>] = [:]
     var asked: [String] = []
+    var isSignedIn = true
     var isReachable = true
     var isInFront = true
     var epoch = 0
@@ -223,7 +224,7 @@ final class LyricsStoreTests: XCTestCase {
           server.meanwhile()
           return try (server.answers[id] ?? .failure(Away())).get()
         },
-        isSignedIn: { true },
+        isSignedIn: { server.isSignedIn },
         canReachServer: { server.isReachable },
         isInFront: { server.isInFront },
         sessionEpoch: { server.epoch },
@@ -274,7 +275,7 @@ final class LyricsStoreTests: XCTestCase {
     let store = try makeStore(server)
     server.answers["s"] = .success(nil)
     let miss = await store.lyrics(for: "s")
-    XCTAssertEqual(miss, .none)
+    XCTAssertEqual(miss, .noLyrics)
 
     server.now += LyricsStore.lyricsAge + 1
     _ = await store.lyrics(for: "s")
@@ -306,8 +307,8 @@ final class LyricsStoreTests: XCTestCase {
     server.answers["denied"] = .failure(SubsonicError(code: 40, message: nil))
     let gone = await store.lyrics(for: "gone")
     let denied = await store.lyrics(for: "denied")
-    XCTAssertEqual([gone, denied], [.none, .unavailable])
-    XCTAssertEqual(store.kept(for: "gone"), LyricsStore.Answer.none)
+    XCTAssertEqual([gone, denied], [.noLyrics, .unavailable])
+    XCTAssertEqual(store.kept(for: "gone"), .noLyrics)
     XCTAssertNil(store.kept(for: "denied"))
   }
 
@@ -319,6 +320,48 @@ final class LyricsStoreTests: XCTestCase {
     let answer = await store.lyrics(for: "s")
     XCTAssertEqual(answer, .unavailable)
     XCTAssertNil(store.kept(for: "s"))
+  }
+
+  /// Nor does the caller get what was kept for the account before.
+  func testALogoutDuringARefreshShowsNothingKept() async throws {
+    let server = Server()
+    let store = try makeStore(server)
+    server.answers["s"] = .success(Self.text("la"))
+    _ = await store.lyrics(for: "s")
+
+    server.now += LyricsStore.lyricsAge + 1
+    server.meanwhile = {
+      server.epoch += 1
+      store.clear()
+    }
+    let answer = await store.lyrics(for: "s")
+    XCTAssertEqual(answer, .unavailable)
+  }
+
+  /// A source that is down answers no lyrics or a lesser form: what is kept
+  /// stays, and only a form as good replaces it.
+  func testARefreshKeepsTheBetterLyrics() async throws {
+    let synced = Lyrics(lines: [Lyrics.Line(text: "la", start: 1, words: [])], isSynced: true)
+    let other = Lyrics(lines: [Lyrics.Line(text: "lo", start: 2, words: [])], isSynced: true)
+    let plain = Self.text("la")
+    XCTAssertEqual(LyricsStore.refreshed(synced, by: nil), synced)
+    XCTAssertEqual(LyricsStore.refreshed(synced, by: plain), synced)
+    XCTAssertEqual(LyricsStore.refreshed(synced, by: other), other)
+    XCTAssertEqual(LyricsStore.refreshed(plain, by: synced), synced)
+    XCTAssertEqual(LyricsStore.refreshed(nil, by: plain), plain)
+    XCTAssertNil(LyricsStore.refreshed(nil, by: nil))
+
+    let server = Server()
+    let store = try makeStore(server)
+    server.answers["s"] = .success(synced)
+    _ = await store.lyrics(for: "s")
+    server.now += LyricsStore.lyricsAge + 1
+    server.answers["s"] = .success(nil)
+    let refreshed = await store.lyrics(for: "s")
+    XCTAssertEqual(refreshed, .found(synced))
+    // The miss still counts as asked: not again within the day.
+    _ = await store.lyrics(for: "s")
+    XCTAssertEqual(server.asked.count, 2)
   }
 
   /// The next account's request is its own, not the one still out for the
@@ -364,31 +407,36 @@ final class LyricsStoreTests: XCTestCase {
     await settle { server.asked.count == 3 }
     XCTAssertEqual(server.asked, ["a", "b", "c"])
     await settle { store.kept(for: "c") != nil }
-    XCTAssertEqual(store.kept(for: "c"), LyricsStore.Answer.none)
+    XCTAssertEqual(store.kept(for: "c"), .noLyrics)
 
-    // Only the one without an answer is asked again.
+    // The one that failed is not asked at every wake; showing it asks, and
+    // a later run has nothing left.
     server.answers["b"] = .success(Self.text("b"))
     store.fillDownloads()
-    await settle { store.kept(for: "b") != nil }
+    await settle { !store.isFilling }
+    XCTAssertEqual(server.asked, ["a", "b", "c"])
+    let shown = await store.lyrics(for: "b")
+    XCTAssertEqual(shown, .found(Self.text("b")))
+    store.fillDownloads()
+    await settle { !store.isFilling }
     XCTAssertEqual(server.asked, ["a", "b", "c", "b"])
   }
 
-  func testDownloadsWaitForTheServerAndTheFront() async throws {
+  func testDownloadsWaitForTheServerTheFrontAndTheLogin() async throws {
     let server = Server()
     let store = try makeStore(server)
     server.downloaded = ["a"]
     server.answers["a"] = .success(Self.text("a"))
 
-    server.isInFront = false
-    store.fillDownloads()
-    await settle()
-    server.isInFront = true
-    server.isReachable = false
-    store.fillDownloads()
-    await settle()
+    for hold: ReferenceWritableKeyPath<Server, Bool> in [\.isInFront, \.isReachable, \.isSignedIn] {
+      server[keyPath: hold] = false
+      store.fillDownloads()
+      XCTAssertTrue(store.isFilling)
+      await settle { !store.isFilling }
+      server[keyPath: hold] = true
+    }
     XCTAssertEqual(server.asked, [])
 
-    server.isReachable = true
     store.fillDownloads()
     await settle { store.kept(for: "a") != nil }
     XCTAssertEqual(server.asked, ["a"])
@@ -401,10 +449,8 @@ final class LyricsStoreTests: XCTestCase {
       XCTAssertEqual(LyricsStore.songId(fileName: name), id)
     }
     XCTAssertNil(LyricsStore.songId(fileName: ".DS_Store"))
-  }
-
-  func testWhichDownloadsAreMissing() {
-    XCTAssertEqual(
-      LyricsStore.missing(downloaded: ["c", "a", "b"], kept: ["b", "x"]), ["a", "c"])
+    // A Mac's volume does not tell names apart by their case.
+    XCTAssertNotEqual(
+      LyricsStore.fileName("Ab").lowercased(), LyricsStore.fileName("aB").lowercased())
   }
 }

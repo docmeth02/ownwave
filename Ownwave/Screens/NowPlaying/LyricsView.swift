@@ -15,7 +15,6 @@ struct LyricsView: View {
   var close: (() -> Void)?
 
   @EnvironmentObject private var player: PlayerViewModel
-  @Environment(\.palette) private var palette
   /// Nil while the first answer is on its way.
   @State private var answer: LyricsStore.Answer?
   @State private var canReachServer = ConnectivityMonitor.shared.canReachServer
@@ -23,12 +22,16 @@ struct LyricsView: View {
   var body: some View {
     Group {
       switch answer {
-      case nil: skeleton
+      case nil:
+        StateView(kind: .loading)
       case .found(let lyrics):
         LyricsText(lyrics: lyrics, font: font, close: close, clock: player.clock)
-      case .none?: message("No lyrics for this song")
+      case .noLyrics:
+        StateView(kind: .empty("No lyrics for this song"), systemImage: Glyph.lyrics)
+      case .unavailable where canReachServer:
+        StateView(kind: .error("Could not load the lyrics") { Task { await load() } })
       case .unavailable:
-        message(canReachServer ? "Could not load the lyrics" : .notAvailableOffline)
+        StateView(kind: .empty(.notAvailableOffline), systemImage: Glyph.lyrics)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -45,29 +48,15 @@ struct LyricsView: View {
       }
     #endif
     answer = LyricsStore.shared.kept(for: songId)
+    // A song skipped past is not asked about: each first request sends the
+    // server out to its sources.
+    guard (try? await Task.sleep(for: Self.settle)) != nil else { return }
     let loaded = await LyricsStore.shared.lyrics(for: songId)
     guard !Task.isCancelled else { return }
     answer = loaded
   }
 
-  private func message(_ text: String) -> some View {
-    StateView(kind: .empty(text), systemImage: Glyph.lyrics)
-  }
-
-  private var skeleton: some View {
-    VStack(alignment: .leading, spacing: LyricsText.spacing) {
-      ForEach([220, 270, 180, 240], id: \.self) { width in
-        Text(" ")
-          .font(font)
-          .frame(maxWidth: width)
-          .background(palette.hairline, in: RoundedRectangle(cornerRadius: 8))
-      }
-    }
-    .padding(.top, LyricsText.fade)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .accessibilityElement()
-    .accessibilityLabel("Loading lyrics")
-  }
+  private static let settle: Duration = .milliseconds(400)
 }
 
 /// The lines in a scroll view. Synced ones keep the line being sung about a
@@ -85,9 +74,11 @@ private struct LyricsText: View {
   @State private var isFollowing = true
   @State private var phase = ScrollPhase.idle
 
-  static let spacing: CGFloat = 14
+  private static let spacing: CGFloat = 14
   /// How far the text fades out at the top and the bottom.
-  static let fade: CGFloat = 28
+  private static let fade: CGFloat = 28
+  /// Where the line being sung is held: a third from the top.
+  private static let anchor = UnitPoint(x: 0.5, y: 0.33)
   /// How long a scroll by hand holds the text.
   private static let hold: Duration = .seconds(4)
 
@@ -106,7 +97,7 @@ private struct LyricsText: View {
               guard let line else { return }
               // The first one is where the text opens.
               withAnimation(reduceMotion || old == line ? nil : .smooth(duration: 0.5)) {
-                proxy.scrollTo(line, anchor: UnitPoint(x: 0.5, y: 0.33))
+                proxy.scrollTo(line, anchor: Self.anchor)
               }
             }
         }
@@ -190,8 +181,9 @@ private struct LyricsText: View {
     }
   }
 
+  /// Lyrics of a longer cut have lines past this song's end.
   private func seek(to start: Double) {
-    guard player.totalDuration > 0 else { return }
+    guard start < player.totalDuration else { return }
     player.seek(to: start / player.totalDuration)
     isFollowing = true
   }
