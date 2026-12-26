@@ -178,6 +178,7 @@ struct NowPlayingView: View {
       }
       .upNextPanel()
       .opacity(showsLyrics ? 0 : 1)
+      .accessibilityHidden(showsLyrics)
       .overlay {
         if showsLyrics {
           LyricsPanel(song: song, close: scene.toggleLyrics) { panelActions(song) }
@@ -230,6 +231,7 @@ struct NowPlayingView: View {
           )
           // Hidden, not gone: the player keeps clear of its height.
           .opacity(showsLyrics ? 0 : 1)
+          .accessibilityHidden(showsLyrics)
           .overlay(alignment: .bottom) {
             if showsLyrics {
               LyricsPanel(song: song, close: scene.toggleLyrics) {}
