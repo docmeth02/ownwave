@@ -78,6 +78,10 @@ final class LyricsTests: XCTestCase {
     XCTAssertEqual(word.progress(at: 3), 0.5)
     XCTAssertEqual(word.progress(at: 9), 1)
     XCTAssertEqual(Lyrics.Word(text: "a", start: 2, end: 2).progress(at: 2), 1)
+    // A word held to the next one is lit soon after its start all the same.
+    XCTAssertEqual(word.progress(at: 2.5, within: 1), 0.5)
+    XCTAssertEqual(word.progress(at: 3, within: 1), 1)
+    XCTAssertEqual(word.progress(at: 3, within: 10), 0.5)
   }
 
   /// Cues count bytes, both ends included; a word takes the space after it.

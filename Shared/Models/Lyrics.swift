@@ -16,8 +16,11 @@ struct Lyrics: Codable, Equatable {
     let start: Double
     let end: Double
 
-    /// How much of the word is sung at `position`, 0 to 1.
-    func progress(at position: Double) -> Double {
+    /// How much of the word is lit at `position`, 0 to 1: in full at its
+    /// end, and `sweep` after its start at the latest. A word's time runs to
+    /// the next word's start, which says little about how long it is sung.
+    func progress(at position: Double, within sweep: Double = .infinity) -> Double {
+      let end = min(end, start + sweep)
       guard end > start else { return position >= start ? 1 : 0 }
       return min(max((position - start) / (end - start), 0), 1)
     }

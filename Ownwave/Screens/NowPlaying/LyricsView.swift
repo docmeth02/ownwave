@@ -88,6 +88,9 @@ private struct LyricsText: View {
   private static let anchor = UnitPoint(x: 0.5, y: 0.33)
   /// How long a scroll by hand holds the text.
   private static let hold: Duration = .seconds(4)
+  /// How far ahead of the song the text runs: a line is read before it is
+  /// heard, and the lines are looked at only five times a second.
+  private static let lead = 0.3
 
   var body: some View {
     ScrollViewReader { proxy in
@@ -142,7 +145,7 @@ private struct LyricsText: View {
     #if DEBUG
       if let sample = LyricsView.debugSample { return sample.position }
     #endif
-    return player.position
+    return player.position + Self.lead
   }
 
   private func lines(_ current: Int?) -> some View {
@@ -204,10 +207,13 @@ private struct SungWords: View {
 
   @Environment(\.palette) private var palette
 
+  /// A word is lit within this long of its start.
+  private static let sweep = 0.3
+
   var body: some View {
     let text = words.reduce(Text(verbatim: "")) { line, word in
       let word = Text(verbatim: word.text)
-        .customAttribute(Sung(progress: word.progress(at: position)))
+        .customAttribute(Sung(progress: word.progress(at: position, within: Self.sweep)))
       return Text("\(line)\(word)")
     }
     text
