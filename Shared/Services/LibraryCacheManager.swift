@@ -8,13 +8,29 @@ import Foundation
 class LibraryCacheManager {
   static let shared = LibraryCacheManager()
 
-  /// One JSON file per key, named after the raw value.
-  enum Key: String {
-    case albums, artists, playlists, starredSongs, starredCollections, songs, ratedSongs,
-      ratedAlbums, ratedArtists
-    case songsStamp = "songs.stamp"
+  /// One JSON file per key, named after it.
+  struct Key: Equatable {
+    let name: String
+
+    static let albums = Key(name: "albums")
+    static let artists = Key(name: "artists")
+    static let playlists = Key(name: "playlists")
+    static let musicLibraries = Key(name: "musicLibraries")
+    static let starredSongs = Key(name: "starredSongs")
+    static let starredCollections = Key(name: "starredCollections")
+    static let songs = Key(name: "songs")
+    static let ratedSongs = Key(name: "ratedSongs")
+    static let ratedAlbums = Key(name: "ratedAlbums")
+    static let ratedArtists = Key(name: "ratedArtists")
+    static let songsStamp = Key(name: "songs.stamp")
     /// The songs' track and album gains by id (Loudness.Table).
-    case songGains = "songs.gains"
+    static let songGains = Key(name: "songs.gains")
+
+    /// The list as one music library holds it, kept beside the list of all
+    /// of them, which is the key itself.
+    func of(library: Int?) -> Key {
+      library.map { Key(name: "\(name).library\($0)") } ?? self
+    }
   }
 
   private let fileManager = FileManager.default
@@ -71,6 +87,6 @@ class LibraryCacheManager {
   }
 
   private func fileURL(_ key: Key) -> URL {
-    cacheDirectory.appendingPathComponent("\(key.rawValue).json")
+    cacheDirectory.appendingPathComponent("\(key.name).json")
   }
 }

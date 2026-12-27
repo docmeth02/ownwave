@@ -67,6 +67,8 @@ import WatchConnectivity
       WatchLink.shared.cancelSends()
       WatchLink.shared.handoff.cancel()
     }
+    // The state names the account its music library is one of.
+    SessionEvents.onLogin { WatchLink.shared.updateWatch() }
     #if DEBUG
       runDebugLaunchActions()
     #endif
@@ -150,6 +152,7 @@ import WatchConnectivity
           .eraseToAnyPublisher(),
         defaults.publisher(for: \.volumeBoost, options: .new).map { _ in }.eraseToAnyPublisher(),
         defaults.publisher(for: \.normalizeMode, options: .new).map { _ in }.eraseToAnyPublisher(),
+        defaults.publisher(for: \.musicLibrary, options: .new).map { _ in }.eraseToAnyPublisher(),
       ]
     settingsChanges = Publishers.MergeMany(writes)
       .receive(on: DispatchQueue.main)
@@ -175,6 +178,9 @@ import WatchConnectivity
       normalizeVolume: UserDefaultsManager.normalizeVolume,
       volumeBoost: UserDefaultsManager.volumeBoost,
       normalizeMode: UserDefaultsManager.normalizeMode.rawValue,
+      musicLibrary: AuthService.shared.accountKey.map {
+        Link.LibraryChoice(account: $0, id: UserDefaultsManager.musicLibrary)
+      },
       sending: Self.songs(of: sends))
     do {
       try session.updateApplicationContext(Link.encode(phone))

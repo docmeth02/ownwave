@@ -16,10 +16,18 @@ class AlbumViewModel: ObservableObject {
   @Published private(set) var starredSongs: [Song] = []
   @Published var downloadedAlbums: [Album] = []
   @Published private(set) var recentAlbums: [Album] = []
+  /// The music libraries the account may use; a pick among them shows only
+  /// with more than one.
+  @Published private(set) var musicLibraries: [MusicLibrary] = []
 
   /// A library list loaded from the server and cached on this device.
   enum Library: String {
-    case albums, artists, playlists, starredSongs
+    case albums, artists, playlists, starredSongs, musicLibraries
+
+    /// The list is the chosen music library's (`UserDefaultsManager
+    /// .musicLibrary`): the server is asked for that library's, and each
+    /// library's list has its own cached copy.
+    var followsMusicLibrary: Bool { self == .albums || self == .artists }
 
     /// How long a loaded list is shown again without asking the server, so
     /// popping back from a detail screen does not reload the whole list.
@@ -28,10 +36,11 @@ class AlbumViewModel: ObservableObject {
 
     var cacheKey: LibraryCacheManager.Key {
       switch self {
-      case .albums: .albums
-      case .artists: .artists
+      case .albums: .albums.of(library: UserDefaultsManager.musicLibrary)
+      case .artists: .artists.of(library: UserDefaultsManager.musicLibrary)
       case .playlists: .playlists
       case .starredSongs: .starredSongs
+      case .musicLibraries: .musicLibraries
       }
     }
 
@@ -42,6 +51,7 @@ class AlbumViewModel: ObservableObject {
       case .artists: "No artists yet"
       case .playlists: "No playlists yet"
       case .starredSongs: "No liked songs yet"
+      case .musicLibraries: "No libraries"
       }
     }
   }
@@ -61,9 +71,16 @@ class AlbumViewModel: ObservableObject {
   /// The playlist write under way or last made; the next waits for it.
   private var lastPlaylistWrite: Task<Void, Never>?
   private var downloadRemovals: AnyCancellable?
+  private var libraryChoice: AnyCancellable?
 
   init() {
     SessionEvents.onLogout { [weak self] in self?.handleLogout() }
+    // Written by the pickers and, on the watch, by its link to the iPhone.
+    libraryChoice = UserDefaults.standard.publisher(for: \.musicLibrary)
+      .dropFirst()
+      .removeDuplicates()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in self?.showChosenLibrary() }
     // Also sent when songs left a playlist's download. Not on each finished
     // song: the screens that list downloads read them again when they need.
     downloadRemovals = DownloadSession.shared.downloadsRemoved
@@ -79,8 +96,27 @@ class AlbumViewModel: ObservableObject {
     albums = []
     starredSongs = []
     recentAlbums = []
+    musicLibraries = []
     listStates = [:]
     songsRevision = [:]
+  }
+
+  /// The albums and artists of the music library now chosen: its cached
+  /// lists at once, then the server's. The song library is brought up to
+  /// date when its songs were cached before they named their library.
+  private func showChosenLibrary() {
+    albums = []
+    artists = []
+    artistAlbums = [:]
+    recentAlbums = []
+    listStates[.albums] = nil
+    listStates[.artists] = nil
+    // The logout that forgot the choice has nothing to show.
+    guard AuthService.shared.accountKey != nil else { return }
+    fetch(.albums)
+    fetch(.artists)
+    Task { @MainActor in await loadRecentAlbums() }
+    SmartPlaybackService.shared.refreshStaleSongLibrary()
   }
 
   func state(_ library: Library) -> ListState {
@@ -199,6 +235,8 @@ class AlbumViewModel: ObservableObject {
     case .playlists: load(library, \.playlists, LibraryAPI.getPlaylists, ifOlderThan: maxAge)
     case .starredSongs:
       load(library, \.starredSongs, Self.starredSongsRequest, ifOlderThan: maxAge)
+    case .musicLibraries:
+      load(library, \.musicLibraries, LibraryAPI.getMusicLibraries, ifOlderThan: maxAge)
     }
   }
 
@@ -224,6 +262,9 @@ class AlbumViewModel: ObservableObject {
     let epoch = AuthService.shared.sessionEpoch
     let cacheGeneration = LibraryCacheManager.shared.generation
     let playlistRevision = playlistRevision
+    // The music library the request is for, and its copy in the cache.
+    let chosen = UserDefaultsManager.musicLibrary
+    let cacheKey = library.cacheKey
     // A new attempt takes the list out of its error state.
     listStates[library] = ListState(isLoading: true)
     return Task { @MainActor in
@@ -231,6 +272,11 @@ class AlbumViewModel: ObservableObject {
       // A logout meanwhile: an answer for the previous account must not
       // refill the lists.
       guard AuthService.shared.sessionEpoch == epoch else { return }
+      // Another music library chosen meanwhile: its own request brings its
+      // list.
+      guard !library.followsMusicLibrary || UserDefaultsManager.musicLibrary == chosen else {
+        return
+      }
       // Asked before a playlist was changed here: the request that change
       // started brings the list.
       guard library != .playlists || self.playlistRevision == playlistRevision else { return }
@@ -239,9 +285,9 @@ class AlbumViewModel: ObservableObject {
         debugLog("\(library.rawValue) loaded: \(items.count)")
         self[keyPath: list] = items
         self.listStates[library] = ListState(loadedAt: Date())
+        if library == .musicLibraries { self.forgetLostLibrary() }
         DispatchQueue.global(qos: .utility).async {
-          LibraryCacheManager.shared.save(
-            items, forKey: library.cacheKey, generation: cacheGeneration)
+          LibraryCacheManager.shared.save(items, forKey: cacheKey, generation: cacheGeneration)
           // Siri reads the artist names for "Play <artist>" from this cache.
           if library == .artists { OwnwaveShortcuts.updateAppShortcutParameters() }
         }
@@ -249,6 +295,15 @@ class AlbumViewModel: ObservableObject {
         self.listStates[library] = ListState(failed: true)
       }
     }
+  }
+
+  /// A chosen music library the server no longer lists for the account
+  /// would leave every list empty: all of them show again.
+  private func forgetLostLibrary() {
+    guard let chosen = UserDefaultsManager.musicLibrary,
+      !musicLibraries.contains(where: { $0.id == chosen })
+    else { return }
+    UserDefaultsManager.musicLibrary = nil
   }
 
   /// The server's Liked Songs, which also tell StarStore what is starred now
@@ -507,10 +562,14 @@ class AlbumViewModel: ObservableObject {
       return
     }
     let epoch = AuthService.shared.sessionEpoch
+    let chosen = UserDefaultsManager.musicLibrary
     Task { @MainActor in
       let result = await Result { try await LibraryAPI.getAlbumsByArtist(id: id) }
-      // A logout meanwhile: the previous account's albums.
-      guard AuthService.shared.sessionEpoch == epoch else { return }
+      // A logout meanwhile: the previous account's albums. Another music
+      // library chosen: the albums of the one before.
+      guard AuthService.shared.sessionEpoch == epoch,
+        UserDefaultsManager.musicLibrary == chosen
+      else { return }
       switch result {
       case .success(let albums):
         self.artistAlbums[id] = (albums, Date())
@@ -539,15 +598,19 @@ class AlbumViewModel: ObservableObject {
   /// are looked up in, each taken from its cached copy while none is
   /// loaded. That leaves the list's state alone, so its Library screen still
   /// asks the server. While the server answers, a list with no copy at all
-  /// is asked for, and the artists are cached for Siri. False after a logout
-  /// meanwhile.
+  /// is asked for, and the artists are cached for Siri; the music libraries,
+  /// which have no screen to ask for them, whenever their list has aged.
+  /// False after a logout meanwhile, or the choice of another music library.
   @MainActor func loadHomeLists() async -> Bool {
     let epoch = AuthService.shared.sessionEpoch
+    let chosen = UserDefaultsManager.musicLibrary
     await loadRecentAlbums()
     let albums = await loadedOrCached(self.albums, .albums)
     let artists = await loadedOrCached(self.artists, .artists)
     let playlists = await loadedOrCached(self.playlists, .playlists)
-    guard AuthService.shared.sessionEpoch == epoch else { return false }
+    let libraries = await loadedOrCached(musicLibraries, .musicLibraries)
+    guard AuthService.shared.sessionEpoch == epoch, UserDefaultsManager.musicLibrary == chosen
+    else { return false }
     // A list the server answered with meanwhile stays, an empty one too.
     func isUnloaded(_ library: Library) -> Bool { state(library).loadedAt == nil }
     if self.albums.isEmpty, isUnloaded(.albums), !albums.isEmpty { self.albums = albums }
@@ -555,11 +618,15 @@ class AlbumViewModel: ObservableObject {
     if self.playlists.isEmpty, isUnloaded(.playlists), !playlists.isEmpty {
       self.playlists = playlists
     }
+    if musicLibraries.isEmpty, isUnloaded(.musicLibraries), !libraries.isEmpty {
+      musicLibraries = libraries
+    }
     // Not offline: a failed load would be asked again on every return.
     if ConnectivityMonitor.shared.canReachServer {
       if self.albums.isEmpty { fetch(.albums) }
       if self.artists.isEmpty { fetch(.artists) }
       if self.playlists.isEmpty { fetch(.playlists) }
+      fetch(.musicLibraries)
     }
     return true
   }
@@ -592,6 +659,7 @@ class AlbumViewModel: ObservableObject {
   /// local ones not mirrored yet. Never asks the server.
   @MainActor func loadRecentAlbums() async {
     let epoch = AuthService.shared.sessionEpoch
+    let chosen = UserDefaultsManager.musicLibrary
     async let mirrored = ListeningHistoryStore.shared.recentSongIds(limit: 100)
     async let journal = PlaybackJournal.shared.snapshot()
     async let index = SmartPlaybackService.shared.libraryIndex(allowSync: false)
@@ -599,8 +667,10 @@ class AlbumViewModel: ObservableObject {
     let plays = await mirrored + (await journal).playedAt.map { (id: $0.key, at: $0.value) }
     let songs = await index.songs
     let library = await loadedOrCached(albums, .albums)
-    // A logout meanwhile must not show the previous account's albums.
-    guard AuthService.shared.sessionEpoch == epoch else { return }
+    // A logout meanwhile must not show the previous account's albums, nor
+    // the choice of another music library those of the one before.
+    guard AuthService.shared.sessionEpoch == epoch, UserDefaultsManager.musicLibrary == chosen
+    else { return }
     let byId = Dictionary(library.map { ($0.id, $0) }) { first, _ in first }
     var seen = Set<String>()
     recentAlbums = Array(
@@ -621,9 +691,14 @@ class AlbumViewModel: ObservableObject {
 
 extension AlbumViewModel {
   /// The liked songs as last listed, less those unliked since, which leave
-  /// at once. Views showing them observe StarStore for those changes.
+  /// at once. Views showing them observe StarStore for those changes. With
+  /// a music library chosen, those of its albums: the server's list of
+  /// liked songs is every library's and does not say which.
   @MainActor func likedSongs(_ player: PlayerViewModel) -> [Song] {
-    starredSongs.filter { player.isStarred($0) }
+    let liked = starredSongs.filter { player.isStarred($0) }
+    guard UserDefaultsManager.musicLibrary != nil else { return liked }
+    let listed = Set(albums.map(\.id))
+    return liked.filter { listed.contains($0.albumId) }
   }
 
   /// Liked albums and artists out of the library lists, StarStore's edits

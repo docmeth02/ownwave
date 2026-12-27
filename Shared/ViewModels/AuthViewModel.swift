@@ -392,6 +392,8 @@ import Foundation
     RequestLog.shared.clear()
     // The recent searches name what this account looked for.
     UserDefaults.standard.removeObject(forKey: LibrarySearch.recentsKey)
+    // The music library chosen is one of this account's.
+    UserDefaultsManager.musicLibrary = nil
     // After the clear, which drops this account's requests.
     for failure in notRemoved { RequestLog.shared.note("logout: not removed, \(failure)") }
 

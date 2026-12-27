@@ -168,6 +168,14 @@ enum UserDefaultsManager {
     set { UserDefaults.standard.set(newValue.rawValue, forKey: UserDefaultsKeys.normalizeMode) }
   }
 
+  /// The music library the albums, the artists, Search and the mixes keep
+  /// to; nil, the default, for all the account may use. A logout forgets
+  /// it: another account's libraries are others.
+  static var musicLibrary: Int? {
+    get { UserDefaults.standard.musicLibrary > 0 ? UserDefaults.standard.musicLibrary : nil }
+    set { UserDefaults.standard.set(newValue ?? 0, forKey: UserDefaultsKeys.musicLibrary) }
+  }
+
   /// How far smart mixes reach past the favourites (Taste's Mix variety).
   static var mixVariety: MixRanker.Variety {
     get {
@@ -185,6 +193,9 @@ extension UserDefaults {
   @objc dynamic var normalizeVolume: Bool { bool(forKey: UserDefaultsKeys.normalizeVolume) }
   @objc dynamic var volumeBoost: Int { integer(forKey: UserDefaultsKeys.volumeBoost) }
   @objc dynamic var normalizeMode: String? { string(forKey: UserDefaultsKeys.normalizeMode) }
+  /// The music library chosen, 0 for all, for the lists and the iPhone's
+  /// link to observe: the pickers and the watch link write the key.
+  @objc dynamic var musicLibrary: Int { integer(forKey: UserDefaultsKeys.musicLibrary) }
 
   // The other settings the iPhone shares with the watch, each named as its
   // key so the iPhone's link can observe a write: the values are read
