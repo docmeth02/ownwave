@@ -197,8 +197,7 @@ struct WatchSettingsView: View {
       // The row on top, its section's footer under it.
       .modifier(DebugScroll(variable: "FLO_DEBUG_SETTINGS_SCROLL", position: .top))
     #endif
-    // Home asks too, but not once a library the iPhone names cut its load
-    // short.
+    // Home asks too, but Settings can open before Home has.
     .onAppear { albumViewModel.fetch(.musicLibraries) }
     .measuresStorage($storage, trigger: storageChanges)
     // Sent by Clear Downloads and by a download removed elsewhere.

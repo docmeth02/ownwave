@@ -22,9 +22,12 @@ struct ArtistAppEntity: AppEntity {
   }
 
   struct Query: EntityStringQuery {
+    /// By id every artist the cache knows is found: a saved shortcut may
+    /// name one of another music library than the chosen one.
     func entities(for identifiers: [String]) async throws -> [ArtistAppEntity] {
       let ids = Set(identifiers)
-      return await Self.artists().filter { ids.contains($0.id) }.map(ArtistAppEntity.init)
+      return await LibraryCacheManager.read { $0.knownArtists() }
+        .filter { ids.contains($0.id) }.map(ArtistAppEntity.init)
     }
 
     /// An artist named exactly as spoken wins, so "Air" does not make Siri

@@ -264,7 +264,13 @@ final class ModelTests: XCTestCase {
     XCTAssertEqual(LibraryCacheManager.Key.albums.of(library: nil), .albums)
     XCTAssertEqual(LibraryCacheManager.Key.albums.of(library: 2).name, "albums.library2")
     XCTAssertNotEqual(
-      LibraryCacheManager.Key.artists.of(library: 1), LibraryCacheManager.Key.artists.of(library: 2))
+      LibraryCacheManager.Key.artists.of(library: 1), LibraryCacheManager.Key.artists.of(library: 2)
+    )
+    // Only the albums and the artists are a music library's.
+    XCTAssertEqual(AlbumViewModel.Library.albums.cacheKey(in: 2).name, "albums.library2")
+    XCTAssertEqual(AlbumViewModel.Library.artists.cacheKey(in: nil), .artists)
+    XCTAssertEqual(AlbumViewModel.Library.playlists.cacheKey(in: 2), .playlists)
+    XCTAssertEqual(AlbumViewModel.Library.starredSongs.cacheKey(in: 2), .starredSongs)
   }
 
   /// A song downloaded with a playlist keeps its own album; a record from

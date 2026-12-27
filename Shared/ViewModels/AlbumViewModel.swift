@@ -11,7 +11,8 @@ class AlbumViewModel: ObservableObject {
   @Published private(set) var playlists: [Playlist] = []
   /// Albums by artist id and when they came, so the screens of two artists
   /// (the phone's and the car's) never empty each other's.
-  @Published private var artistAlbums: [String: (albums: [Album], loadedAt: Date)] = [:]
+  @Published private var artistAlbums:
+    [String: (albums: [Album], loadedAt: Date, musicLibrary: Int?)] = [:]
   @Published private(set) var albums: [Album] = []
   @Published private(set) var starredSongs: [Song] = []
   @Published var downloadedAlbums: [Album] = []
@@ -34,15 +35,20 @@ class AlbumViewModel: ObservableObject {
     /// Liked songs change from Now Playing and always reload.
     var maxAge: TimeInterval { self == .starredSongs ? 0 : ListState.reloadAfter }
 
-    var cacheKey: LibraryCacheManager.Key {
-      switch self {
-      case .albums: .albums.of(library: UserDefaultsManager.musicLibrary)
-      case .artists: .artists.of(library: UserDefaultsManager.musicLibrary)
-      case .playlists: .playlists
-      case .starredSongs: .starredSongs
-      case .musicLibraries: .musicLibraries
-      }
+    /// The list's cached copy with `musicLibrary` chosen.
+    func cacheKey(in musicLibrary: Int?) -> LibraryCacheManager.Key {
+      let key: LibraryCacheManager.Key =
+        switch self {
+        case .albums: .albums
+        case .artists: .artists
+        case .playlists: .playlists
+        case .starredSongs: .starredSongs
+        case .musicLibraries: .musicLibraries
+        }
+      return followsMusicLibrary ? key.of(library: musicLibrary) : key
     }
+
+    var cacheKey: LibraryCacheManager.Key { cacheKey(in: UserDefaultsManager.musicLibrary) }
 
     /// What a screen says of the list when the server has none of its kind.
     var emptyText: String {
@@ -240,9 +246,11 @@ class AlbumViewModel: ObservableObject {
     case .artists: load(library, \.artists, Self.artistsRequest, ifOlderThan: maxAge)
     case .playlists:
       load(
-        library, \.playlists, { _ in try await LibraryAPI.getPlaylists() }, ifOlderThan: maxAge)
+        library, \.playlists, { _ in try await LibraryAPI.getPlaylists() },
+        ifOlderThan: maxAge)
     case .starredSongs:
-      load(library, \.starredSongs, { _ in try await Self.starredSongsRequest() }, ifOlderThan: maxAge)
+      load(
+        library, \.starredSongs, { _ in try await Self.starredSongsRequest() }, ifOlderThan: maxAge)
     case .musicLibraries:
       load(
         library, \.musicLibraries, { _ in try await LibraryAPI.getMusicLibraries() },
@@ -274,7 +282,7 @@ class AlbumViewModel: ObservableObject {
     let playlistRevision = playlistRevision
     // The music library the request is for, and its copy in the cache.
     let chosen = UserDefaultsManager.musicLibrary
-    let cacheKey = library.cacheKey
+    let cacheKey = library.cacheKey(in: chosen)
     // A new attempt takes the list out of its error state.
     listStates[library] = ListState(isLoading: true)
     return Task { @MainActor in
@@ -320,8 +328,9 @@ class AlbumViewModel: ObservableObject {
   /// (the cached copy shown meanwhile does not).
   @MainActor private static func starredSongsRequest() async throws -> [Song] {
     let since = StarStore.shared.listRevision
-    let songs = try await LibraryAPI.getStarred().songs
+    let (songs, collections) = try await LibraryAPI.getStarred()
     StarStore.shared.adoptServerStars(songs.map(\.playbackID), since: since)
+    StarStore.shared.adoptLikedCollections(collections)
     return songs
   }
 
@@ -566,16 +575,21 @@ class AlbumViewModel: ObservableObject {
   }
 
   func fetchAlbumsByArtist(id: String) {
-    if let loadedAt = artistAlbums[id]?.loadedAt,
-      Date().timeIntervalSince(loadedAt) < ListState.reloadAfter
+    let chosen = UserDefaultsManager.musicLibrary
+    if let loaded = artistAlbums[id], loaded.musicLibrary == chosen,
+      Date().timeIntervalSince(loaded.loadedAt) < ListState.reloadAfter
     {
       return
     }
     let epoch = AuthService.shared.sessionEpoch
-    let chosen = UserDefaultsManager.musicLibrary
     Task { @MainActor in
       let result = await Result {
-        try await LibraryAPI.getAlbumsByArtist(id: id, library: chosen)
+        let albums = try await LibraryAPI.getAlbumsByArtist(id: id, library: chosen)
+        // An artist the chosen library has nothing by, opened from a
+        // playlist or the queue, which hold every library's songs: all of
+        // the artist's albums.
+        guard albums.isEmpty, chosen != nil else { return albums }
+        return try await LibraryAPI.getAlbumsByArtist(id: id, library: nil)
       }
       // A logout meanwhile: the previous account's albums. Another music
       // library chosen: the albums of the one before.
@@ -584,7 +598,7 @@ class AlbumViewModel: ObservableObject {
       else { return }
       switch result {
       case .success(let albums):
-        self.artistAlbums[id] = (albums, Date())
+        self.artistAlbums[id] = (albums, Date(), chosen)
       case .failure(let error):
         debugLog("artist albums failed: \(error)")
       }
@@ -654,13 +668,25 @@ class AlbumViewModel: ObservableObject {
   }
 
   /// The album liked as the library lists it: a downloaded copy, and one
-  /// made for Go to Album, list no like of their own. StarStore's edits go
-  /// over it as over any listed state.
+  /// made for Go to Album, list no like of their own. One the list lacks,
+  /// as an album of another music library than the chosen one, is liked as
+  /// the server's liked albums say. StarStore's edits go over it as over any
+  /// listed state.
   @MainActor func asListed(_ album: Album) -> Album {
-    guard let listed = albums.first(where: { $0.id == album.id }) else { return album }
     var album = album
-    album.starred = listed.starred
+    album.starred =
+      albums.first { $0.id == album.id }?.starred
+      ?? (album.starred || StarStore.shared.likedCollections.contains(album.id))
     return album
+  }
+
+  /// The artist as the library lists it, with its picture and its like; one
+  /// the list lacks with the like the server's liked artists say.
+  @MainActor func asListed(_ artist: Artist) -> Artist {
+    if let listed = artists.first(where: { $0.id == artist.id }) { return listed }
+    var artist = artist
+    artist.starred = artist.starred || StarStore.shared.likedCollections.contains(artist.id)
+    return artist
   }
 
   /// The cached copy of a library list, read off the main thread, for code
@@ -722,7 +748,9 @@ extension AlbumViewModel {
   /// liked songs is every library's and does not say which.
   @MainActor func likedSongs(_ player: PlayerViewModel) -> [Song] {
     let liked = starredSongs.filter { player.isStarred($0) }
-    guard UserDefaultsManager.musicLibrary != nil else { return liked }
+    // Until the library's albums are here, offline maybe never, every liked
+    // song shows rather than none.
+    guard UserDefaultsManager.musicLibrary != nil, !albums.isEmpty else { return liked }
     let listed = Set(albums.map(\.id))
     return liked.filter { listed.contains($0.albumId) }
   }

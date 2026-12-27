@@ -331,6 +331,14 @@ final class SmartPlaybackService {
 
   /// A song whose library `index` does not know stays: one cached before
   /// songs named theirs, or on the device and no longer on the server.
+  /// One artist's `songs` in the music library chosen, or all of them when
+  /// it has none: the listener came to the artist from a playlist or the
+  /// queue, which hold every library's songs.
+  func byArtistInChosenLibrary(_ songs: [Song]) async -> [Song] {
+    let kept = await inChosenLibrary(songs)
+    return kept.isEmpty ? songs : kept
+  }
+
   static func songs(_ songs: [Song], of library: Int, in index: LibraryIndex) -> [Song] {
     songs.filter { index.songs[$0.playbackID]?.libraryId.map { $0 == library } ?? true }
   }
@@ -343,7 +351,8 @@ final class SmartPlaybackService {
     // the cache did not hold.
     func byArtist(_ library: [Song]) async -> [Song] {
       let keys = await libraryIndex(allowSync: false).artistKeys
-      return await inChosenLibrary(library.filter { $0.isBy(artistId: id, name: name, keys: keys) })
+      return await byArtistInChosenLibrary(
+        library.filter { $0.isBy(artistId: id, name: name, keys: keys) })
     }
     var songs = await byArtist(
       online ? await loadCachedLibrary().songs : await offlinePlayableSongs())
