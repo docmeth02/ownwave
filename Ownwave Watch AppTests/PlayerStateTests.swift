@@ -705,11 +705,11 @@ final class PlayerStateTests: XCTestCase {
   func testASeekWaitsForPlayReloadsOrSeeksInTheItem() {
     func step(
       hasItem: Bool = true, isPlaying: Bool = true, isTranscoded: Bool = false,
-      target: Double, offset: Double = 0, position: Double = 50
+      itemSeeks: Bool = false, target: Double, offset: Double = 0, position: Double = 50
     ) -> Player.SeekStep {
       Player.seekStep(
-        hasItem: hasItem, isPlaying: isPlaying, isTranscoded: isTranscoded, target: target,
-        offset: offset, position: position)
+        hasItem: hasItem, isPlaying: isPlaying, isTranscoded: isTranscoded,
+        itemSeeks: itemSeeks, target: target, offset: offset, position: position)
     }
     XCTAssertEqual(step(hasItem: false, isPlaying: false, target: 120), .waitsForPlay)
     // A load under way starts over at the target.
@@ -725,6 +725,14 @@ final class PlayerStateTests: XCTestCase {
     XCTAssertEqual(step(isTranscoded: true, target: 46), .reloads)
     XCTAssertEqual(step(isTranscoded: true, target: 49, offset: 49.5), .reloads)
     XCTAssertEqual(step(isPlaying: false, isTranscoded: true, target: 120), .reloads)
+    // One the server sent with byte ranges seeks wherever its item can,
+    // paused too.
+    XCTAssertEqual(step(isTranscoded: true, itemSeeks: true, target: 120), .seeksInItem)
+    XCTAssertEqual(step(isTranscoded: true, itemSeeks: true, target: 5), .seeksInItem)
+    XCTAssertEqual(
+      step(isPlaying: false, isTranscoded: true, itemSeeks: true, target: 120), .seeksInItem)
+    // A load under way has no item to ask.
+    XCTAssertEqual(step(hasItem: false, isTranscoded: true, itemSeeks: true, target: 120), .reloads)
   }
 
   func testUpcomingSongsFollowTheRepeatMode() {

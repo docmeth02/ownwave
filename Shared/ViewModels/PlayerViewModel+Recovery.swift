@@ -69,17 +69,17 @@ extension PlayerViewModel {
     item.preferredForwardBufferDuration = length
     let attachedAt = Date()
     attached?.bufferGrewAt = attachedAt
-    var loadedEnd = 0.0
+    var loadedSeconds = 0.0
     // Built first, like the status observation.
     let loadedRanges = item.publisher(for: \.loadedTimeRanges)
       .receive(on: DispatchQueue.main)
       .sink { [weak self, weak item] ranges in
         guard let self, let item, item === self.playerItem else { return }
-        let end = ranges.map { CMTimeRangeGetEnd($0.timeRangeValue).seconds }.max() ?? 0
-        if end > loadedEnd {
-          loadedEnd = end
-          self.attached?.bufferGrewAt = Date()
-        }
+        // Summed, and against the sum before: an item that seeks by byte
+        // ranges loads in pieces and may let earlier ones go.
+        let seconds = ranges.reduce(0) { $0 + $1.timeRangeValue.duration.seconds }
+        if seconds > loadedSeconds { self.attached?.bufferGrewAt = Date() }
+        loadedSeconds = seconds
         guard let ahead = Self.bufferedAhead(of: item),
           item.currentTime().seconds + ahead >= length * 0.9
         else { return }

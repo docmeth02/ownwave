@@ -8,8 +8,8 @@
 
   // Simulator verification only. FLO_DEBUG_PLAY_SOMETHING=1 starts a smart mix
   // a few seconds after launch; FLO_DEBUG_BROKEN_FIRST=1 puts an unknown song
-  // first; FLO_DEBUG_SEEK=<0...1> then seeks the first track to that
-  // position; the queue state is logged along the way. FLO_DEBUG_BITRATE=<kbps>
+  // first; FLO_DEBUG_SEEK=<0...1>[,<0...1>…] then seeks the first track to each
+  // position, six seconds apart; the queue state is logged along the way. FLO_DEBUG_BITRATE=<kbps>
   // sets the bitrate limit to one Settings offers (it stays in the simulator's
   // defaults), FLO_DEBUG_RESUME_AT=<s> breaks the remote stream once it reaches that
   // position, and FLO_DEBUG_DUMP_LOG=<s> logs the request log at that time.
@@ -149,7 +149,7 @@
             debugLog("play something: \(played) queue=\(self.queue.count)")
           }
 
-          if let seek = env["FLO_DEBUG_SEEK"].flatMap(Double.init) {
+          for seek in (env["FLO_DEBUG_SEEK"] ?? "").split(separator: ",").compactMap({ Double($0) }) {
             try? await Task.sleep(nanoseconds: 6_000_000_000)
             self.seek(to: seek)
             debugLog("seeked to \(seek)")
