@@ -687,6 +687,18 @@ class AlbumViewModel: ObservableObject {
   }
 }
 
+// MARK: - Music libraries
+
+extension AlbumViewModel {
+  /// What a pick among the music libraries offers, each under the id the
+  /// choice is stored as: all of them (0), then every one. Empty unless the
+  /// account has more than one, when there is nothing to pick.
+  var musicLibraryOptions: [(Int, String)] {
+    guard musicLibraries.count > 1 else { return [] }
+    return [(0, "All Libraries")] + musicLibraries.map { ($0.id, $0.name) }
+  }
+}
+
 // MARK: - Liked
 
 extension AlbumViewModel {
