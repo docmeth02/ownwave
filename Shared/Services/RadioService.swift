@@ -22,17 +22,21 @@ class RadioService {
     let response: DataResponse<SubsonicEnvelope<SubsonicSongList<SimilarSongsKey>>, AFError> =
       await APIManager.shared.subsonicRequest(
         endpoint: API.SubsonicEndpoint.similarSongs, parameters: params)
-    return try response.result.get().payload { $0?.songs ?? [] }
+    return await SmartPlaybackService.shared.inChosenLibrary(
+      try response.result.get().payload { $0?.songs ?? [] })
   }
 
   /// The artist's most played songs, looked up by id (OpenSubsonic
-  /// topSongsByArtistId), so artists that share a name stay apart.
+  /// topSongsByArtistId), so artists that share a name stay apart. Like the
+  /// similar songs they keep to the music library chosen: the server has no
+  /// such filter for either.
   func getTopSongs(artistId: String, count: Int = 20) async throws -> [Song] {
     let params: [String: Any] = ["id": artistId, "count": count]
 
     let response: DataResponse<SubsonicEnvelope<SubsonicSongList<TopSongsKey>>, AFError> =
       await APIManager.shared.subsonicRequest(
         endpoint: API.SubsonicEndpoint.topSongs, parameters: params)
-    return try response.result.get().payload { $0?.songs ?? [] }
+    return await SmartPlaybackService.shared.inChosenLibrary(
+      try response.result.get().payload { $0?.songs ?? [] })
   }
 }

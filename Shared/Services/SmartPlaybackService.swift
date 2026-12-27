@@ -371,7 +371,7 @@ final class SmartPlaybackService {
     // Decoding the whole cache is the expensive part; the dates say whether
     // the caches changed since the last index was built.
     let stampDate = LibraryCacheManager.shared.modificationDate(forKey: .songsStamp)
-    let artistsDate = LibraryCacheManager.shared.modificationDate(forKey: .artists)
+    let artistsDate = LibraryCacheManager.shared.knownArtistsDate
     if let cached = indexLock.withLock({ indexCache }), cached.stampDate == stampDate,
       cached.artistsDate == artistsDate, stampDate != nil
     {
@@ -380,8 +380,8 @@ final class SmartPlaybackService {
     let (cached, isComplete, artistKeys) = await LibraryCacheManager.read(qos: .utility) { cache in
       let songs = cache.load([Song].self, forKey: .songs) ?? []
       let stamp = cache.load(LibraryStamp.self, forKey: .songsStamp)
-      let artists = cache.load([Artist].self, forKey: .artists) ?? []
-      return (songs, stamp?.holdsIndexFields ?? false, ArtistIdentity.keys(of: artists))
+      let keys = ArtistIdentity.keys(of: cache.knownArtists())
+      return (songs, stamp?.holdsIndexFields ?? false, keys)
     }
     // Remembered as of before the songs were read: a sync landing meanwhile
     // leaves a newer stamp, so the next call builds the index again.

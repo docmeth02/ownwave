@@ -58,7 +58,7 @@ class AlbumViewModel: ObservableObject {
 
   /// A whole library list from the server; run on the main actor so it can
   /// tell StarStore what the list says.
-  private typealias ListRequest<T> = @MainActor () async throws -> [T]
+  private typealias ListRequest<T> = @MainActor (_ musicLibrary: Int?) async throws -> [T]
 
   @Published private(set) var listStates: [Library: ListState] = [:]
   /// Counts the playlist changes made here: a list the server was asked for
@@ -77,8 +77,8 @@ class AlbumViewModel: ObservableObject {
     SessionEvents.onLogout { [weak self] in self?.handleLogout() }
     // Written by the pickers and, on the watch, by its link to the iPhone.
     libraryChoice = UserDefaults.standard.publisher(for: \.musicLibrary)
-      .dropFirst()
       .removeDuplicates()
+      .dropFirst()
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in self?.showChosenLibrary() }
     // Also sent when songs left a playlist's download. Not on each finished
@@ -113,9 +113,15 @@ class AlbumViewModel: ObservableObject {
     listStates[.artists] = nil
     // The logout that forgot the choice has nothing to show.
     guard AuthService.shared.accountKey != nil else { return }
-    fetch(.albums)
+    let albums = load(.albums, ifOlderThan: Library.albums.maxAge)
     fetch(.artists)
-    Task { @MainActor in await loadRecentAlbums() }
+    // Recently Played is found among the albums: the cached ones at once,
+    // the server's once they are here.
+    Task { @MainActor in
+      await loadRecentAlbums()
+      await albums?.value
+      await loadRecentAlbums()
+    }
     SmartPlaybackService.shared.refreshStaleSongLibrary()
   }
 
@@ -232,11 +238,15 @@ class AlbumViewModel: ObservableObject {
     switch library {
     case .albums: load(library, \.albums, Self.albumsRequest, ifOlderThan: maxAge)
     case .artists: load(library, \.artists, Self.artistsRequest, ifOlderThan: maxAge)
-    case .playlists: load(library, \.playlists, LibraryAPI.getPlaylists, ifOlderThan: maxAge)
+    case .playlists:
+      load(
+        library, \.playlists, { _ in try await LibraryAPI.getPlaylists() }, ifOlderThan: maxAge)
     case .starredSongs:
-      load(library, \.starredSongs, Self.starredSongsRequest, ifOlderThan: maxAge)
+      load(library, \.starredSongs, { _ in try await Self.starredSongsRequest() }, ifOlderThan: maxAge)
     case .musicLibraries:
-      load(library, \.musicLibraries, LibraryAPI.getMusicLibraries, ifOlderThan: maxAge)
+      load(
+        library, \.musicLibraries, { _ in try await LibraryAPI.getMusicLibraries() },
+        ifOlderThan: maxAge)
     }
   }
 
@@ -268,7 +278,7 @@ class AlbumViewModel: ObservableObject {
     // A new attempt takes the list out of its error state.
     listStates[library] = ListState(isLoading: true)
     return Task { @MainActor in
-      let result = await Result { try await request() }
+      let result = await Result { try await request(chosen) }
       // A logout meanwhile: an answer for the previous account must not
       // refill the lists.
       guard AuthService.shared.sessionEpoch == epoch else { return }
@@ -315,22 +325,22 @@ class AlbumViewModel: ObservableObject {
     return songs
   }
 
-  private static let albumsRequest = adoptingStars(LibraryAPI.getAlbum) {
+  private static let albumsRequest = adoptingStars(LibraryAPI.getAlbum(library:)) {
     ($0.id, $0.starred)
   }
-  private static let artistsRequest = adoptingStars(LibraryAPI.getArtists) {
+  private static let artistsRequest = adoptingStars(LibraryAPI.getArtists(library:)) {
     ($0.id, $0.starred)
   }
 
   /// A full list of albums or artists, which also tells StarStore which of
   /// them are starred now.
   private static func adoptingStars<T>(
-    _ request: @escaping () async throws -> [T],
+    _ request: @escaping (Int?) async throws -> [T],
     star: @escaping (T) -> (id: String, starred: Bool)
   ) -> ListRequest<T> {
-    {
+    { library in
       let since = StarStore.shared.listRevision
-      let items = try await request()
+      let items = try await request(library)
       StarStore.shared.adoptServerList(items.map(star), since: since)
       return items
     }
@@ -564,7 +574,9 @@ class AlbumViewModel: ObservableObject {
     let epoch = AuthService.shared.sessionEpoch
     let chosen = UserDefaultsManager.musicLibrary
     Task { @MainActor in
-      let result = await Result { try await LibraryAPI.getAlbumsByArtist(id: id) }
+      let result = await Result {
+        try await LibraryAPI.getAlbumsByArtist(id: id, library: chosen)
+      }
       // A logout meanwhile: the previous account's albums. Another music
       // library chosen: the albums of the one before.
       guard AuthService.shared.sessionEpoch == epoch,
@@ -609,24 +621,26 @@ class AlbumViewModel: ObservableObject {
     let artists = await loadedOrCached(self.artists, .artists)
     let playlists = await loadedOrCached(self.playlists, .playlists)
     let libraries = await loadedOrCached(musicLibraries, .musicLibraries)
-    guard AuthService.shared.sessionEpoch == epoch, UserDefaultsManager.musicLibrary == chosen
-    else { return false }
+    guard AuthService.shared.sessionEpoch == epoch else { return false }
     // A list the server answered with meanwhile stays, an empty one too.
     func isUnloaded(_ library: Library) -> Bool { state(library).loadedAt == nil }
+    // Not offline: a failed load would be asked again on every return.
+    let canAsk = ConnectivityMonitor.shared.canReachServer
+    // The libraries are the same whichever of them is chosen.
+    if musicLibraries.isEmpty, isUnloaded(.musicLibraries), !libraries.isEmpty {
+      musicLibraries = libraries
+    }
+    if canAsk { fetch(.musicLibraries) }
+    guard UserDefaultsManager.musicLibrary == chosen else { return false }
     if self.albums.isEmpty, isUnloaded(.albums), !albums.isEmpty { self.albums = albums }
     if self.artists.isEmpty, isUnloaded(.artists), !artists.isEmpty { self.artists = artists }
     if self.playlists.isEmpty, isUnloaded(.playlists), !playlists.isEmpty {
       self.playlists = playlists
     }
-    if musicLibraries.isEmpty, isUnloaded(.musicLibraries), !libraries.isEmpty {
-      musicLibraries = libraries
-    }
-    // Not offline: a failed load would be asked again on every return.
-    if ConnectivityMonitor.shared.canReachServer {
+    if canAsk {
       if self.albums.isEmpty { fetch(.albums) }
       if self.artists.isEmpty { fetch(.artists) }
       if self.playlists.isEmpty { fetch(.playlists) }
-      fetch(.musicLibraries)
     }
     return true
   }

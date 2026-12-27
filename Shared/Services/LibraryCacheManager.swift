@@ -63,6 +63,24 @@ class LibraryCacheManager {
     return try? JSONDecoder().decode(T.self, from: data)
   }
 
+  /// Every artist the cache knows, for what looks at the whole song library
+  /// (the mixes' artist identities, Taste): the list of all the libraries
+  /// as it was last asked for, under the list of the music library chosen,
+  /// which is the one kept up to date while it is.
+  func knownArtists() -> [Artist] {
+    let all = load([Artist].self, forKey: .artists) ?? []
+    guard let library = UserDefaultsManager.musicLibrary else { return all }
+    let chosen = load([Artist].self, forKey: .artists.of(library: library)) ?? []
+    let listed = Set(chosen.map(\.id))
+    return chosen + all.filter { !listed.contains($0.id) }
+  }
+
+  /// When `knownArtists()` last changed, or nil without either list.
+  var knownArtistsDate: Date? {
+    [Key.artists, .artists.of(library: UserDefaultsManager.musicLibrary)]
+      .compactMap(modificationDate).max()
+  }
+
   /// Runs `body`, which loads from the cache, on a GCD queue, so the
   /// cooperative thread pool never blocks on disk.
   static func read<T>(

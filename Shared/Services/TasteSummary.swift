@@ -158,7 +158,7 @@ struct TasteSummary: Sendable {
     return await Task.detached(priority: .userInitiated) {
       build(
         latest: latest, plays: inputs.0, library: inputs.2, index: inputs.3,
-        artists: LibraryCacheManager.shared.load([Artist].self, forKey: .artists) ?? [],
+        artists: LibraryCacheManager.shared.knownArtists(),
         songRatings: songRatings, artistRatings: artistRatings, skipped: inputs.1, now: now)
     }.value
   }

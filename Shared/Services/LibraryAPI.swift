@@ -100,31 +100,37 @@ enum LibraryAPI {
     return try response.result.get().payload { $0?.musicFolder ?? [] }
   }
 
-  static func getAlbum() async throws -> [Album] {
+  // The albums and artists are those of one music library, the chosen one
+  // unless the caller names it, or without one of every library.
+
+  static func getAlbum(library: Int? = UserDefaultsManager.musicLibrary) async throws -> [Album] {
     try await ndList(
       API.NDEndpoint.getAlbum,
-      inChosenLibrary(["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"]))
+      list(["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"], of: library))
   }
 
-  static func getArtists() async throws -> [Artist] {
+  static func getArtists(library: Int? = UserDefaultsManager.musicLibrary) async throws
+    -> [Artist]
+  {
     try await ndList(
       API.NDEndpoint.getArtists,
-      inChosenLibrary(["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"]))
+      list(["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"], of: library))
   }
 
-  static func getAlbumsByArtist(id: String) async throws -> [Album] {
+  static func getAlbumsByArtist(
+    id: String, library: Int? = UserDefaultsManager.musicLibrary
+  ) async throws -> [Album] {
     try await ndList(
       API.NDEndpoint.getAlbum,
-      inChosenLibrary([
-        "_start": 0, "_end": 0, "_order": "ASC", "_sort": "max_year desc,date desc",
-        "artist_id": id,
-      ]))
+      list(
+        [
+          "_start": 0, "_end": 0, "_order": "ASC", "_sort": "max_year desc,date desc",
+          "artist_id": id,
+        ], of: library))
   }
 
-  /// `parameters` for a list of the music library chosen; without a choice
-  /// they stay as they are and the server lists every library's.
-  private static func inChosenLibrary(_ parameters: [String: Any]) -> [String: Any] {
-    guard let library = UserDefaultsManager.musicLibrary else { return parameters }
+  private static func list(_ parameters: [String: Any], of library: Int?) -> [String: Any] {
+    guard let library else { return parameters }
     return parameters.merging(["library_id": library]) { $1 }
   }
 

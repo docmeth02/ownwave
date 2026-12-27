@@ -71,6 +71,10 @@ struct ArtistView: View {
       }
     }
     .onAppear { albumViewModel.fetchAlbumsByArtist(id: artist.id) }
+    // Emptied under an open screen by the choice of another music library.
+    .onChange(of: albums.isEmpty) {
+      if $1 { albumViewModel.fetchAlbumsByArtist(id: artist.id) }
+    }
     .task(id: artist.id) { await loadTopSongs() }
     .coverShades($shades, albumId: albums.first?.id ?? "")
     .environment(\.shownItemId, artist.id)
