@@ -921,10 +921,12 @@ class PlayerViewModel: ObservableObject {
     // Play starts the song where the user put it.
     continuation.after = nil
 
+    let offset = attached?.streamOffset ?? 0
     switch Self.seekStep(
       hasItem: playerItem != nil, isPlaying: isPlaying,
-      isTranscoded: attached?.isTranscoded ?? false, target: target,
-      offset: attached?.streamOffset ?? 0, position: songProgress.lastObservedTime)
+      isTranscoded: attached?.isTranscoded ?? false,
+      itemSeeks: playerItem?.seeks(to: target - offset) ?? false, target: target,
+      offset: offset, position: songProgress.lastObservedTime)
     {
     case .waitsForPlay:
       // A load still under way would attach at its old target, and without an
@@ -936,9 +938,10 @@ class PlayerViewModel: ObservableObject {
       environment.defaults.nowPlayingProgress = progress
       environment.defaults.nowPlayingListened = self.songProgress.secondsListened
     case .reloads:
-      // A load under way restarts at the target; a transcode cannot seek far,
-      // so the server starts a new one there. The new item has not ticked
-      // yet, so a failure before its first tick must resume at the target.
+      // A load under way restarts at the target; a transcode without byte
+      // ranges cannot seek far, so the server starts a new one there. The new
+      // item has not ticked yet, so a failure before its first tick must
+      // resume at the target.
       songProgress.lastObservedTime = target
       loadItem(at: target)
     case .seeksInItem:
@@ -946,10 +949,12 @@ class PlayerViewModel: ObservableObject {
       songProgress.lastObservedTime = target
       player?.seek(
         to: CMTime(
-          seconds: target - (attached?.streamOffset ?? 0),
+          seconds: target - offset,
           preferredTimescale: CMTimeScale(NSEC_PER_SEC)))
-      // A fresh grace period from the new position.
+      // A fresh grace period from the new position, for its data too: an
+      // item that seeks by byte ranges asks the server for them anew.
       cancelStall()
+      if attached?.bufferGrewAt != nil { attached?.bufferGrewAt = Date() }
       if attached?.hasPlayed == true { armStallDeadline() } else { armLoadWatchdog() }
     }
     self.updateNowPlayingInfo(progress: progress, rate: isPlaying ? 1.0 : 0.0)
@@ -962,20 +967,23 @@ class PlayerViewModel: ObservableObject {
     /// Paused without an item: Play starts the song at the target.
     case waitsForPlay
     /// The song loads again at the target: a load is under way, or it is a
-    /// transcode, which the server starts there.
+    /// transcode that cannot seek there, which the server starts there.
     case reloads
     case seeksInItem
   }
 
   /// `offset` is where the item starts in the track and `position` where
-  /// the song stands; a transcode seeks in its item only forward of its
-  /// start and at most three seconds from where it is.
+  /// the song stands. A transcode seeks in its item wherever the item says
+  /// it can (`itemSeeks`): the server sent it with a length and byte ranges,
+  /// as Navidrome does from 0.66 for a transcode it has kept. Any other
+  /// transcode seeks only forward of its start and at most three seconds
+  /// from where it is.
   static func seekStep(
-    hasItem: Bool, isPlaying: Bool, isTranscoded: Bool, target: Double, offset: Double,
-    position: Double
+    hasItem: Bool, isPlaying: Bool, isTranscoded: Bool, itemSeeks: Bool, target: Double,
+    offset: Double, position: Double
   ) -> SeekStep {
-    if !hasItem, !isPlaying { return .waitsForPlay }
-    if !hasItem || (isTranscoded && (target < offset || abs(target - position) > 3)) {
+    if !hasItem { return isPlaying ? .reloads : .waitsForPlay }
+    if isTranscoded, !itemSeeks, target < offset || abs(target - position) > 3 {
       return .reloads
     }
     return .seeksInItem
@@ -1431,6 +1439,16 @@ extension QueueEntity {
       return nil
     }
     return albumName
+  }
+}
+
+extension AVPlayerItem {
+  /// Whether the item can seek to `seconds` of its own time by itself, its
+  /// end included. A stream that came without a length or byte ranges names
+  /// no seekable range, however much of it is loaded.
+  func seeks(to seconds: Double) -> Bool {
+    let time = CMTime(seconds: seconds, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
+    return seekableTimeRanges.map(\.timeRangeValue).contains { $0.start <= time && time <= $0.end }
   }
 }
 

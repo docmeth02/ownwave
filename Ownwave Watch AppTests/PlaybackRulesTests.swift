@@ -98,7 +98,7 @@ final class PlaybackRulesTests: XCTestCase {
     XCTAssertEqual(try source(unnamed, suffix: "", offset: 0)?.suffix, "raw")
   }
 
-  /// A transcode cannot be seeked: it starts where the song broke off.
+  /// A transcode asked for mid-song starts there: the server takes the offset.
   func testATranscodeTakesTheOffset() throws {
     let transcode = #"""
       {"canDirectPlay":false,"canTranscode":true,"transcodeParams":"token",
