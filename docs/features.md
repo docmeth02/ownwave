@@ -8,4 +8,6 @@ Playlists can be made and changed on the iPhone and iPad while the server can be
 
 Now Playing shows a song's lyrics on the iPhone, iPad and Mac when the server has them. Navidrome serves the lyrics embedded in the files or lying beside them, and the [lyrics plugin](https://github.com/J0R6IT0/navidrome-lyrics-plugin) looks up the others on the web the moment a song is asked for. A microphone button brings them up in the cover's place, or in a panel over Up Next in a wide window. Lyrics that come with times follow the song, word by word where the server knows each word's time, and a tap on a line jumps there; all others scroll as plain text. They are kept on the device once shown and fetched for downloaded music, so they are there offline too.
 
+An account with several music libraries on the server can keep to one of them. Albums, artists, Search, Liked and the mixes then stay inside that library, while playlists and downloads keep everything; an artist reached from a playlist that the library has nothing by still shows what the others hold. The pick is in Settings and on the Library screen, each device remembers its own, and a watch that shares the iPhone's settings follows the iPhone's.
+
 How the mixes pick their songs is described in [Smart mixes](smart-mixes.md).

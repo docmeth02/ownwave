@@ -12,6 +12,8 @@ The app for iPhone, iPad and Mac plays the same library and adds downloads, play
 
 Now Playing shows the lyrics too, and they follow the song, word by word where your server has the timing. Navidrome itself serves the lyrics inside your files or lying beside them; for every other song there is the [lyrics plugin](https://github.com/J0R6IT0/navidrome-lyrics-plugin), which looks them up on the web the moment a song is asked for.
 
+![Now Playing with a song's lyrics on the iPad and the iPhone](docs/images/lyrics.png)
+
 ![Home, an album, Up Next and the library on the watch](docs/images/watch.png)
 
 **Try it.** There is a [public TestFlight](https://testflight.apple.com/join/RUZva8eK). The Mac build is in it today; the build for iPhone, iPad and Apple Watch is still with Apple for review and shows up there as soon as it is through. The Mac app is also on the [releases page](https://github.com/docmeth02/ownwave/releases), signed and notarized. You need Navidrome 0.64 or newer and iOS, iPadOS or macOS 26, or watchOS 10. Something broken? Open an issue and attach the log from Settings > Diagnostics.
