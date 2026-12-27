@@ -66,12 +66,18 @@ enum MenuTarget: Identifiable {
     return true
   }
 
-  /// The menu of a row in Up Next: its song as the queue keeps it, without
-  /// an artist id or a like of its own, and the row.
-  static func queued(_ entry: QueueEntity) -> MenuTarget {
+  /// The song playing, as the queue keeps it: without an artist id or a
+  /// like of its own.
+  static func playing(_ entry: QueueEntity) -> MenuTarget { song(entry, queued: nil) }
+
+  /// The menu of a row in Up Next: its song as the queue keeps it, and the
+  /// row.
+  static func queued(_ entry: QueueEntity) -> MenuTarget { song(entry, queued: entry.objectID) }
+
+  private static func song(_ entry: QueueEntity, queued row: NSManagedObjectID?) -> MenuTarget {
     .song(
       Song(from: entry), context: entry.contextName ?? "", isFromPlaylist: entry.isFromPlaylist,
-      queued: entry.objectID)
+      queued: row)
   }
 
   /// The row of Up Next the menu is open on, nil anywhere else. For it Play
