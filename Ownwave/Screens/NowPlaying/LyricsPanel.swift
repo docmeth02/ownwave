@@ -6,7 +6,8 @@
 import SwiftUI
 
 /// The lyrics over the Up Next panel of a wide window. A pull down on its
-/// header or at the text's top closes it.
+/// header or at the text's top closes it, and so does a tap on its handle:
+/// a Mac takes a drag at the top of its window for moving the window.
 struct LyricsPanel<Actions: View>: View {
   let song: QueueEntity
   let close: () -> Void
@@ -27,6 +28,8 @@ struct LyricsPanel<Actions: View>: View {
   private var header: some View {
     VStack(spacing: 8) {
       PanelHandle()
+        .reach()
+        .onTapGesture(perform: close)
         .accessibilityElement()
         .accessibilityLabel("Close lyrics")
         .accessibilityAddTraits(.isButton)

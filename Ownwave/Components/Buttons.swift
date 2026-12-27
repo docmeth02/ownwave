@@ -85,6 +85,12 @@ extension View {
   func glassCircle() -> some View {
     frame(width: 40, height: 40).glassEffect(.regular.interactive(), in: Circle())
   }
+
+  /// Takes touches up to `length` beyond those edges, without taking the
+  /// room: for a small target that must not move what lies around it.
+  func reach(_ edges: Edge.Set = .all, _ length: CGFloat = 8) -> some View {
+    padding(edges, length).contentShape(Rectangle()).padding(edges, -length)
+  }
 }
 
 /// The gear that opens Settings, on a tab root's title row. Home has it
