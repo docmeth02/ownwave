@@ -20,6 +20,11 @@ import Foundation
   /// it was listed with.
   @Published private(set) var stars: [String: Bool] = [:]
 
+  /// The liked albums and artists of every music library as the server
+  /// listed them last this session: the listed state of one that the
+  /// library lists here do not hold.
+  @Published private(set) var likedCollections = Set<String>()
+
   // Stars the server took this session; lists loaded before still carry the
   // old state. Until its first full list of liked songs, also the songs of
   // the cached one.
@@ -121,6 +126,10 @@ import Foundation
     publish()
   }
 
+  func adoptLikedCollections(_ collections: StarredCollections) {
+    likedCollections = Set(collections.albums + collections.artists)
+  }
+
   /// The liked songs as the last full list left them in the cache, read at
   /// launch. A downloaded song and a queue row carry no like of their own,
   /// so until the server's list comes, and offline, these are the liked
@@ -203,6 +212,7 @@ import Foundation
     confirmed = [:]
     songIds = []
     hasServerStars = false
+    likedCollections = []
     publish()
   }
 }

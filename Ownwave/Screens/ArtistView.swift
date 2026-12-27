@@ -18,6 +18,7 @@ struct ArtistView: View {
   @Environment(\.contentWidth) private var width
 
   @State private var topSongs: [Song] = []
+  @AppStorage(UserDefaultsKeys.musicLibrary) private var musicLibrary = 0
   @State private var shades: CoverShades?
   /// Play or Shuffle while its songs are found; ends with the screen, so a
   /// late answer never replaces a queue edited meanwhile.
@@ -33,7 +34,7 @@ struct ArtistView: View {
 
   /// The artist as the library lists it: one opened from an album or a song
   /// has no picture flag of its own.
-  private var listed: Artist { albumViewModel.artists.first { $0.id == artist.id } ?? artist }
+  private var listed: Artist { albumViewModel.asListed(artist) }
 
   /// The albums; the top songs shown are a cut of the server's list, not a
   /// count of the artist's.
@@ -71,7 +72,12 @@ struct ArtistView: View {
       }
     }
     .onAppear { albumViewModel.fetchAlbumsByArtist(id: artist.id) }
-    .task(id: artist.id) { await loadTopSongs() }
+    // The choice of another music library under an open screen.
+    .onChange(of: musicLibrary) {
+      albumViewModel.fetchAlbumsByArtist(id: artist.id)
+      topSongs = []
+    }
+    .task(id: [artist.id, String(musicLibrary)]) { await loadTopSongs() }
     .coverShades($shades, albumId: albums.first?.id ?? "")
     .environment(\.shownItemId, artist.id)
     .onDisappear { start?.cancel() }

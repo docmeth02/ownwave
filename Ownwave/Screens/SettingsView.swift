@@ -10,6 +10,7 @@ struct SettingsView: View {
   var isSheet = false
 
   @EnvironmentObject private var scene: SceneModel
+  @EnvironmentObject private var albumViewModel: AlbumViewModel
   @ObservedObject private var queueSync = PlayQueueSync.shared
   @Environment(\.palette) private var palette
 
@@ -33,6 +34,7 @@ struct SettingsView: View {
   private var downloadOverCellular = UserDefaultsManager.downloadOverCellular
   @AppStorage(UserDefaultsKeys.syncPlaylists)
   private var syncPlaylists = UserDefaultsManager.syncPlaylists
+  @AppStorage(UserDefaultsKeys.musicLibrary) private var musicLibrary = 0
   @AppStorage(UserDefaultsKeys.enableMaxBitRate) private var wifiBitRate: String?
   @AppStorage(UserDefaultsKeys.cellularBitRate) private var cellularBitRate: String?
   @AppStorage(UserDefaultsKeys.downloadBitRate) private var downloadBitRate: String?
@@ -66,6 +68,25 @@ struct SettingsView: View {
         }
         .buttonStyle(.plain)
         .padding(.top, 14)
+
+        // An account with one music library has nothing to pick.
+        let libraries = albumViewModel.musicLibraryOptions
+        if !libraries.isEmpty {
+          SettingsGroup {
+            SettingsRow("Library", systemImage: Glyph.musicLibrary) {
+              picker("Library", libraries, $musicLibrary)
+            }
+          }
+          .padding(.top, 14)
+          Text(
+            "Albums, artists, Search, Liked and your mixes keep to this library. Playlists and "
+              + "downloads show every library's."
+          )
+          .font(.meta)
+          .foregroundStyle(palette.secondary)
+          .padding(.horizontal, 14)
+          .padding(.top, 6)
+        }
 
         caption("Playback")
         SettingsGroup {
@@ -192,6 +213,8 @@ struct SettingsView: View {
     .onAppear {
       username = ServerAccount.username
       refreshStorage()
+      // Home asks too, but Settings can open before Home has.
+      albumViewModel.fetch(.musicLibraries)
     }
     .confirmationDialog("Clear cached songs", isPresented: $confirmsClearCache) {
       Button("Clear Cached Songs", role: .destructive) {

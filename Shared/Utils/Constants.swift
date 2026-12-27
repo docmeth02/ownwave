@@ -38,6 +38,7 @@ enum API {
     static let createPlaylist = "/rest/createPlaylist"
     static let updatePlaylist = "/rest/updatePlaylist"
     static let getLyricsBySongId = "/rest/getLyricsBySongId"
+    static let getMusicFolders = "/rest/getMusicFolders"
   }
 }
 
@@ -80,6 +81,10 @@ enum UserDefaultsKeys {
   static let volumeBoost = "volumeBoost"
   // Which gain songs play at (Loudness.Mode); observed like the above.
   static let normalizeMode = "normalizeMode"
+  // The id of the music library the lists, Search and the mixes keep to; 0
+  // for all of the account's. Also the name it is observed under,
+  // `UserDefaults.musicLibrary`.
+  static let musicLibrary = "musicLibrary"
   // The server's play queue is saved and offered (PlayQueueSync).
   static let syncQueue = "syncQueue"
   /// Stored under its first name, from when only smart playlists synced.

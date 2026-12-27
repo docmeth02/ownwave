@@ -11,7 +11,8 @@
   // FLO_DEBUG_PHONE=settings:on|settings:off applies shared settings (160 kbps
   // streaming, 256 kbps downloads, Keep Playing, Sync queue and Sync
   // playlists on, Volume boost +6 dB, Normalize by Album) from a phone that
-  // takes handoffs; signin:url|user|password
+  // takes handoffs and has chosen the music library FLO_DEBUG_PHONE_LIBRARY
+  // (its id, all without it) of the watch's account; signin:url|user|password
   // asks for a sign-in; file:<albumId> delivers the album's first two songs
   // at 192 kbps as the phone would; handoff:<albumId>[:ready] hands the
   // album over as the phone would (ready pauses at once, so the start ends
@@ -22,16 +23,22 @@
       Task { @MainActor in
         try? await Task.sleep(for: .seconds(4))
         if action.hasPrefix("settings:") {
+          let library = ProcessInfo.processInfo.environment["FLO_DEBUG_PHONE_LIBRARY"]
+            .flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
           apply(
             Link.encode(
               Link.PhoneState(
                 share: action == "settings:on", streamingBitRate: "160", downloadBitRate: "256",
                 keepPlaying: true, handoff: true, syncQueue: true, syncSmartPlaylists: true,
-                volumeBoost: 6, normalizeMode: Loudness.Mode.album.rawValue)))
+                volumeBoost: 6, normalizeMode: Loudness.Mode.album.rawValue,
+                musicLibrary: AuthService.shared.accountKey.map {
+                  Link.LibraryChoice(account: $0, id: library)
+                })))
           debugLog(
             "phone link: follows=\(UserDefaultsManager.settingsFollowPhone) "
               + "streaming=\(UserDefaultsManager.maxBitRate) "
-              + "downloads=\(UserDefaultsManager.downloadBitRate) keep=\(UserDefaultsManager.keepPlaying)"
+              + "downloads=\(UserDefaultsManager.downloadBitRate) keep=\(UserDefaultsManager.keepPlaying) "
+              + "library=\(UserDefaultsManager.musicLibrary ?? 0) libraryFollows=\(musicLibraryFollowsPhone)"
           )
         } else if action.hasPrefix("signin:") {
           let parts = action.dropFirst(7).split(separator: "|", maxSplits: 2).map(String.init)

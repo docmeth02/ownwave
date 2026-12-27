@@ -85,6 +85,8 @@ struct LibraryView: View {
       VStack(spacing: 16) {
         HStack {
           PageTitle(isSection ? chip.title : "Library")
+          // Beside the sidebar its Library section holds the pick.
+          if !isSection || barPlacement != .sidebar { MusicLibraryMenu() }
           SettingsButton(onlyUnderTopBar: true)
         }
         if !isSection || barPlacement != .sidebar {
@@ -462,6 +464,8 @@ struct LibraryView: View {
   /// Shows the chip's list from the cache at once and reloads it unless it
   /// was loaded a moment ago.
   private func load() {
+    // For the pick on the title row, should Home not have asked yet.
+    albumViewModel.fetch(.musicLibraries)
     switch chip {
     case .albums:
       albumViewModel.fetch(.albums)

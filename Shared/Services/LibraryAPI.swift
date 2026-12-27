@@ -92,23 +92,46 @@ enum LibraryAPI {
     return songs.sorted(by: Song.albumOrder)
   }
 
-  static func getAlbum() async throws -> [Album] {
-    try await ndList(
-      API.NDEndpoint.getAlbum, ["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"])
+  /// The music libraries the account may use, as the server orders them.
+  static func getMusicLibraries() async throws -> [MusicLibrary] {
+    let response: DataResponse<SubsonicEnvelope<MusicFolders>, AFError> =
+      await APIManager.shared.subsonicRequest(
+        endpoint: API.SubsonicEndpoint.getMusicFolders, parameters: nil)
+    return try response.result.get().payload { $0?.musicFolder ?? [] }
   }
 
-  static func getArtists() async throws -> [Artist] {
-    try await ndList(
-      API.NDEndpoint.getArtists, ["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"])
-  }
+  // The albums and artists are those of one music library, the chosen one
+  // unless the caller names it, or without one of every library.
 
-  static func getAlbumsByArtist(id: String) async throws -> [Album] {
+  static func getAlbum(library: Int? = UserDefaultsManager.musicLibrary) async throws -> [Album] {
     try await ndList(
       API.NDEndpoint.getAlbum,
-      [
-        "_start": 0, "_end": 0, "_order": "ASC", "_sort": "max_year desc,date desc",
-        "artist_id": id,
-      ])
+      list(["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"], of: library))
+  }
+
+  static func getArtists(library: Int? = UserDefaultsManager.musicLibrary) async throws
+    -> [Artist]
+  {
+    try await ndList(
+      API.NDEndpoint.getArtists,
+      list(["_start": 0, "_end": 0, "_order": "ASC", "_sort": "name"], of: library))
+  }
+
+  static func getAlbumsByArtist(
+    id: String, library: Int? = UserDefaultsManager.musicLibrary
+  ) async throws -> [Album] {
+    try await ndList(
+      API.NDEndpoint.getAlbum,
+      list(
+        [
+          "_start": 0, "_end": 0, "_order": "ASC", "_sort": "max_year desc,date desc",
+          "artist_id": id,
+        ], of: library))
+  }
+
+  private static func list(_ parameters: [String: Any], of library: Int?) -> [String: Any] {
+    guard let library else { return parameters }
+    return parameters.merging(["library_id": library]) { $1 }
   }
 
   static func getPlaylists() async throws -> [Playlist] {

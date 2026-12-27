@@ -8,8 +8,8 @@
 struct LibraryStamp: Codable, Equatable {
   /// Bumped when cached items gain fields; an older cache is refetched whole.
   /// 2 added what the library index is built from, 3 the track gain, 4 the
-  /// album gain.
-  static let currentFormat = 4
+  /// album gain, 5 the song's music library.
+  static let currentFormat = 5
 
   let total: Int?  // nil when the server sent no X-Total-Count
   let newestUpdatedAt: String?

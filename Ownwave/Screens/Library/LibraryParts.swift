@@ -219,6 +219,37 @@ struct SongsButtons: View {
   }
 }
 
+/// The pick among the account's music libraries on the Library's title row;
+/// nothing for an account with one. One library chosen shows by its name.
+struct MusicLibraryMenu: View {
+  @EnvironmentObject private var albums: AlbumViewModel
+  @AppStorage(UserDefaultsKeys.musicLibrary) private var chosen = 0
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    let options = albums.musicLibraryOptions
+    if !options.isEmpty {
+      let name = chosen == 0 ? nil : options.first { $0.0 == chosen }?.1
+      Menu {
+        Picker("Library", selection: $chosen) {
+          ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
+        }
+      } label: {
+        HStack(spacing: 6) {
+          Image(systemName: Glyph.musicLibrary).font(.system(size: 16, weight: .semibold))
+          if let name { Text(name).font(.rowSubtitle.weight(.medium)).lineLimit(1) }
+        }
+        .foregroundStyle(name == nil ? palette.text : palette.accent)
+        .padding(.horizontal, name == nil ? 0 : 12)
+        .frame(minWidth: 38, minHeight: 38)
+        .background(palette.surface, in: Capsule())
+      }
+      .accessibilityLabel("Library")
+      .accessibilityValue(name ?? "All Libraries")
+    }
+  }
+}
+
 /// A playlist with its mosaic cover and its length, for the Library and
 /// Search.
 struct PlaylistRow<Trailing: View>: View {

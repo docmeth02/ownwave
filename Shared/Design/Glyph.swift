@@ -17,6 +17,8 @@ enum Glyph {
   static let radio = "dot.radiowaves.up.forward"
   /// Shows and hides a song's lyrics.
   static let lyrics = "music.microphone"
+  /// The pick among the server's music libraries.
+  static let musicLibrary = "books.vertical"
 }
 
 /// A boosted song wears the star of the rating it has, an avoided one the

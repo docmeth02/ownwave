@@ -50,6 +50,9 @@ final class SmartPlaybackService {
       let genres: [String]
       /// Decade such as "1990s"; nil without a year.
       let era: String?
+      /// The music library the song is in; nil for a song cached before
+      /// songs named theirs.
+      let libraryId: Int?
 
       /// The keys of a song from its own metadata, `artistKeys` mapping server
       /// artist ids to identity keys. An artist missing from them keeps its
@@ -72,6 +75,7 @@ final class SmartPlaybackService {
         albumId = song.albumId
         self.genres = genres.filter { !$0.isEmpty }
         era = song.year.flatMap { $0 > 0 ? "\($0 / 10 * 10)s" : nil }
+        libraryId = song.libraryId
       }
     }
 
@@ -150,6 +154,7 @@ final class SmartPlaybackService {
     if !canStream || songs.isEmpty || TranscodingSettings.streamingBitRate == nil {
       if let offline { songs = offline } else { songs = await offlinePlayableSongs() }
     }
+    songs = await inChosenLibrary(songs)
     guard !songs.isEmpty else { return ([], nil) }
 
     async let affinity = ListeningHistoryStore.shared.snapshot()
@@ -310,9 +315,32 @@ final class SmartPlaybackService {
   /// The song library for a search: the cached copy, or on a device that
   /// has none before its first mix a sync of it, while the server answers.
   @MainActor func searchableSongs() async -> [Song] {
-    let cached = await loadCachedLibrary().songs
-    guard cached.isEmpty, ConnectivityMonitor.shared.canReachServer else { return cached }
-    return await syncSongLibrary()
+    var songs = await loadCachedLibrary().songs
+    if songs.isEmpty, ConnectivityMonitor.shared.canReachServer { songs = await syncSongLibrary() }
+    return await inChosenLibrary(songs)
+  }
+
+  /// The `songs` of the music library chosen, where songs are picked from
+  /// the library: for a mix, a search or an artist's songs. All of them
+  /// without a choice. The song library itself stays whole: the history and
+  /// the gains are of every song the account plays.
+  func inChosenLibrary(_ songs: [Song]) async -> [Song] {
+    guard let library = UserDefaultsManager.musicLibrary else { return songs }
+    return Self.songs(songs, of: library, in: await libraryIndex(allowSync: false))
+  }
+
+  /// A song whose library `index` does not know stays: one cached before
+  /// songs named theirs, or on the device and no longer on the server.
+  /// One artist's `songs` in the music library chosen, or all of them when
+  /// it has none: the listener came to the artist from a playlist or the
+  /// queue, which hold every library's songs.
+  func byArtistInChosenLibrary(_ songs: [Song]) async -> [Song] {
+    let kept = await inChosenLibrary(songs)
+    return kept.isEmpty ? songs : kept
+  }
+
+  static func songs(_ songs: [Song], of library: Int, in index: LibraryIndex) -> [Song] {
+    songs.filter { index.songs[$0.playbackID]?.libraryId.map { $0 == library } ?? true }
   }
 
   /// The artist's songs in the cached song library, or offline those that
@@ -323,7 +351,8 @@ final class SmartPlaybackService {
     // the cache did not hold.
     func byArtist(_ library: [Song]) async -> [Song] {
       let keys = await libraryIndex(allowSync: false).artistKeys
-      return library.filter { $0.isBy(artistId: id, name: name, keys: keys) }
+      return await byArtistInChosenLibrary(
+        library.filter { $0.isBy(artistId: id, name: name, keys: keys) })
     }
     var songs = await byArtist(
       online ? await loadCachedLibrary().songs : await offlinePlayableSongs())
@@ -351,7 +380,7 @@ final class SmartPlaybackService {
     // Decoding the whole cache is the expensive part; the dates say whether
     // the caches changed since the last index was built.
     let stampDate = LibraryCacheManager.shared.modificationDate(forKey: .songsStamp)
-    let artistsDate = LibraryCacheManager.shared.modificationDate(forKey: .artists)
+    let artistsDate = LibraryCacheManager.shared.knownArtistsDate
     if let cached = indexLock.withLock({ indexCache }), cached.stampDate == stampDate,
       cached.artistsDate == artistsDate, stampDate != nil
     {
@@ -360,8 +389,8 @@ final class SmartPlaybackService {
     let (cached, isComplete, artistKeys) = await LibraryCacheManager.read(qos: .utility) { cache in
       let songs = cache.load([Song].self, forKey: .songs) ?? []
       let stamp = cache.load(LibraryStamp.self, forKey: .songsStamp)
-      let artists = cache.load([Artist].self, forKey: .artists) ?? []
-      return (songs, stamp?.holdsIndexFields ?? false, ArtistIdentity.keys(of: artists))
+      let keys = ArtistIdentity.keys(of: cache.knownArtists())
+      return (songs, stamp?.holdsIndexFields ?? false, keys)
     }
     // Remembered as of before the songs were read: a sync landing meanwhile
     // leaves a newer stamp, so the next call builds the index again.

@@ -178,9 +178,22 @@ enum Link {
     var volumeBoost: Int? = nil
     /// "Normalize by", a `Loudness.Mode`; nil from a phone before it.
     var normalizeMode: String? = nil
+    /// The music library chosen on the phone; nil from a phone before it,
+    /// and from one signed out.
+    var musicLibrary: LibraryChoice? = nil
     /// The songs of each album the phone is sending; an album it gave up on
     /// drops out.
     var sending: [String: Int] = [:]
+  }
+
+  /// The phone's choice of a music library, with the account it is one of:
+  /// a watch signed in to another account has other libraries and keeps
+  /// its own choice.
+  struct LibraryChoice: Codable, Equatable {
+    /// The phone's `AuthService.accountKey`.
+    let account: String
+    /// Nil for all of the account's libraries.
+    let id: Int?
   }
 
   /// The watch's application context.

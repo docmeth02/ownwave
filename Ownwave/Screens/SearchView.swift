@@ -31,6 +31,7 @@ struct SearchView: View {
   @FocusState private var isFieldFocused: Bool
   /// The cached song library, nil until it is read.
   @State private var songs: [Song]?
+  @AppStorage(UserDefaultsKeys.musicLibrary) private var musicLibrary = 0
   /// Nil while there is nothing to search.
   @State private var found: Found?
   /// The chip chosen; All while the results hold none of its kind.
@@ -129,11 +130,12 @@ struct SearchView: View {
     // A new search starts on All; refining one keeps its chip.
     .onChange(of: query) { if $1.isEmpty { kind = .all } }
     .artistRadio(radio)
-    .task {
+    .task(id: musicLibrary) {
       albums.fetch(.artists)
       albums.fetch(.albums)
       albums.fetch(.playlists)
-      // Read on every return, so a library synced meanwhile is searched.
+      // Read on every return, so a library synced meanwhile is searched, and
+      // when another music library is chosen beside an open Search.
       songs = await SmartPlaybackService.shared.searchableSongs()
     }
     .task(

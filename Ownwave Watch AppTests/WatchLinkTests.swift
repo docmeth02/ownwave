@@ -76,14 +76,16 @@ final class WatchLinkTests: XCTestCase {
       share: true, streamingBitRate: "160", downloadBitRate: "0", keepPlaying: false,
       downloadOverCellular: true, mixVariety: "balanced", showMixReasons: true, handoff: true,
       syncQueue: false, syncSmartPlaylists: true, normalizeVolume: true, volumeBoost: 3,
-      normalizeMode: "album", sending: ["a1": 9])
+      normalizeMode: "album", musicLibrary: .init(account: "music.lan|id", id: 2),
+      sending: ["a1": 9])
     XCTAssertEqual(
       try keys(of: phone),
       [
         "share", "streamingBitRate", "downloadBitRate", "keepPlaying", "downloadOverCellular",
         "mixVariety", "showMixReasons", "handoff", "syncQueue", "syncSmartPlaylists",
-        "normalizeVolume", "volumeBoost", "normalizeMode", "sending",
+        "normalizeVolume", "volumeBoost", "normalizeMode", "musicLibrary", "sending",
       ])
+    XCTAssertEqual(try keys(of: phone, at: "musicLibrary"), ["account", "id"])
 
     var watch = Link.WatchState()
     watch.account = .init(user: "u", host: "music.lan", key: "music.lan|id")
@@ -130,12 +132,16 @@ final class WatchLinkTests: XCTestCase {
     XCTAssertNil(phone.normalizeVolume)
     XCTAssertNil(phone.volumeBoost)
     XCTAssertNil(phone.normalizeMode)
+    XCTAssertNil(phone.musicLibrary)
 
     var newer = phone
     newer.showMixReasons = false
     newer.normalizeVolume = true
     newer.volumeBoost = 6
     newer.normalizeMode = Loudness.Mode.song.rawValue
+    // All of the account's libraries is a choice too, told apart from a
+    // phone that names none.
+    newer.musicLibrary = .init(account: "music.lan|id", id: nil)
     XCTAssertEqual(Link.decode(Link.PhoneState.self, from: Link.encode(newer)), newer)
   }
 

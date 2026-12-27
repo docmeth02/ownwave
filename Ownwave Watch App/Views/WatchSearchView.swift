@@ -73,7 +73,7 @@ struct WatchSearchView: View {
       async let artists = albumViewModel.loadedOrCached(albumViewModel.artists, .artists)
       async let albums = albumViewModel.loadedOrCached(albumViewModel.albums, .albums)
       async let playlists = albumViewModel.loadedOrCached(albumViewModel.playlists, .playlists)
-      async let songs = SmartPlaybackService.shared.loadCachedLibrary().songs
+      async let songs = SmartPlaybackService.shared.searchableSongs()
       library = await Library(
         artists: artists, albums: albums, playlists: playlists, songs: songs)
     }

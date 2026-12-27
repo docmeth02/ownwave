@@ -119,6 +119,19 @@ struct Starred2: SubsonicResponseData {
   }
 }
 
+/// The getMusicFolders payload: the music libraries the account may use.
+struct MusicFolders: SubsonicResponseData {
+  static let key = "musicFolders"
+
+  let musicFolder: [MusicLibrary]?
+}
+
+/// One of the server's music libraries, a music folder to Subsonic.
+struct MusicLibrary: Codable, Identifiable, Hashable {
+  let id: Int
+  let name: String
+}
+
 /// The getLyricsBySongId payload: a song's lyrics in each form the server
 /// has. Times are milliseconds; `cueLine`, `kind` and a line's `end` come
 /// only when asked for with `enhanced`.

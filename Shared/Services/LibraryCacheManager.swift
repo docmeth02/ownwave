@@ -8,13 +8,29 @@ import Foundation
 class LibraryCacheManager {
   static let shared = LibraryCacheManager()
 
-  /// One JSON file per key, named after the raw value.
-  enum Key: String {
-    case albums, artists, playlists, starredSongs, starredCollections, songs, ratedSongs,
-      ratedAlbums, ratedArtists
-    case songsStamp = "songs.stamp"
+  /// One JSON file per key, named after it.
+  struct Key: Equatable {
+    let name: String
+
+    static let albums = Key(name: "albums")
+    static let artists = Key(name: "artists")
+    static let playlists = Key(name: "playlists")
+    static let musicLibraries = Key(name: "musicLibraries")
+    static let starredSongs = Key(name: "starredSongs")
+    static let starredCollections = Key(name: "starredCollections")
+    static let songs = Key(name: "songs")
+    static let ratedSongs = Key(name: "ratedSongs")
+    static let ratedAlbums = Key(name: "ratedAlbums")
+    static let ratedArtists = Key(name: "ratedArtists")
+    static let songsStamp = Key(name: "songs.stamp")
     /// The songs' track and album gains by id (Loudness.Table).
-    case songGains = "songs.gains"
+    static let songGains = Key(name: "songs.gains")
+
+    /// The list as one music library holds it, kept beside the list of all
+    /// of them, which is the key itself.
+    func of(library: Int?) -> Key {
+      library.map { Key(name: "\(name).library\($0)") } ?? self
+    }
   }
 
   private let fileManager = FileManager.default
@@ -47,6 +63,24 @@ class LibraryCacheManager {
     return try? JSONDecoder().decode(T.self, from: data)
   }
 
+  /// Every artist the cache knows, for what looks at the whole song library
+  /// (the mixes' artist identities, Taste): the list of all the libraries
+  /// as it was last asked for, under the list of the music library chosen,
+  /// which is the one kept up to date while it is.
+  func knownArtists() -> [Artist] {
+    let all = load([Artist].self, forKey: .artists) ?? []
+    guard let library = UserDefaultsManager.musicLibrary else { return all }
+    let chosen = load([Artist].self, forKey: .artists.of(library: library)) ?? []
+    let listed = Set(chosen.map(\.id))
+    return chosen + all.filter { !listed.contains($0.id) }
+  }
+
+  /// When `knownArtists()` last changed, or nil without either list.
+  var knownArtistsDate: Date? {
+    [Key.artists, .artists.of(library: UserDefaultsManager.musicLibrary)]
+      .compactMap(modificationDate).max()
+  }
+
   /// Runs `body`, which loads from the cache, on a GCD queue, so the
   /// cooperative thread pool never blocks on disk.
   static func read<T>(
@@ -71,6 +105,6 @@ class LibraryCacheManager {
   }
 
   private func fileURL(_ key: Key) -> URL {
-    cacheDirectory.appendingPathComponent("\(key.rawValue).json")
+    cacheDirectory.appendingPathComponent("\(key.name).json")
   }
 }

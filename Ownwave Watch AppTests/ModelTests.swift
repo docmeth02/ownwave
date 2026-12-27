@@ -212,6 +212,67 @@ final class ModelTests: XCTestCase {
       Loudness.Table(songs).gain(for: "m1", album: true), Loudness.Gain(dB: -10.4, source: .song))
   }
 
+  /// The server names each song's music library; a song cached before that
+  /// was kept has none, and neither has one from a Subsonic list.
+  func testASongKeepsItsMusicLibrary() throws {
+    let listed = #"""
+      {"album":"Album","albumId":"al","artist":"Artist","bitRate":320,"discNumber":1,
+       "duration":180,"explicitStatus":"","id":"s1","libraryId":2,"libraryName":"MP3",
+       "sampleRate":44100,"suffix":"mp3","title":"One","trackNumber":1}
+      """#
+    let song = try JSONDecoder().decode(Song.self, from: Data(listed.utf8))
+    XCTAssertEqual(song.libraryId, 2)
+    let cached = try JSONDecoder().decode(Song.self, from: JSONEncoder().encode(song))
+    XCTAssertEqual(cached.libraryId, 2)
+    XCTAssertEqual(SmartPlaybackService.LibraryIndex.Entry(cached).libraryId, 2)
+    XCTAssertNil(Song.fixture("s2").libraryId)
+  }
+
+  /// Where songs are picked with a music library chosen, the others' songs
+  /// go; one whose library the index does not know stays.
+  func testPicksKeepToTheChosenMusicLibrary() {
+    func song(_ id: String, library: Int?) -> Song {
+      var song = Song.fixture(id, mediaFileId: "m-\(id)")
+      song.libraryId = library
+      return song
+    }
+    let library = [song("a", library: 1), song("b", library: 2), song("c", library: nil)]
+    let index = SmartPlaybackService.LibraryIndex(
+      songs: Dictionary(uniqueKeysWithValues: library.map { ($0.playbackID, .init($0)) }))
+    // As the device holds them: downloads and queue rows name no library.
+    let onDevice = ["a", "b", "c", "gone"].map { Song.fixture($0, mediaFileId: "m-\($0)") }
+    XCTAssertEqual(
+      SmartPlaybackService.songs(onDevice, of: 2, in: index).map(\.id), ["b", "c", "gone"])
+    XCTAssertEqual(
+      SmartPlaybackService.songs(onDevice, of: 1, in: index).map(\.id), ["a", "c", "gone"])
+  }
+
+  /// The account's music libraries as Navidrome 0.66 lists them, and the
+  /// file each library's list is cached in beside the list of all.
+  func testMusicLibrariesAreReadAndCachedApart() throws {
+    let answer = #"""
+      {"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome",
+       "serverVersion":"0.66.0","openSubsonic":true,
+       "musicFolders":{"musicFolder":[{"id":2,"name":"MP3"},{"id":1,"name":"Music Library"}]}}}
+      """#
+    let folders = try JSONDecoder().decode(
+      SubsonicEnvelope<MusicFolders>.self, from: Data(answer.utf8))
+    XCTAssertEqual(
+      try folders.payload { $0?.musicFolder },
+      [MusicLibrary(id: 2, name: "MP3"), MusicLibrary(id: 1, name: "Music Library")])
+
+    XCTAssertEqual(LibraryCacheManager.Key.albums.of(library: nil), .albums)
+    XCTAssertEqual(LibraryCacheManager.Key.albums.of(library: 2).name, "albums.library2")
+    XCTAssertNotEqual(
+      LibraryCacheManager.Key.artists.of(library: 1), LibraryCacheManager.Key.artists.of(library: 2)
+    )
+    // Only the albums and the artists are a music library's.
+    XCTAssertEqual(AlbumViewModel.Library.albums.cacheKey(in: 2).name, "albums.library2")
+    XCTAssertEqual(AlbumViewModel.Library.artists.cacheKey(in: nil), .artists)
+    XCTAssertEqual(AlbumViewModel.Library.playlists.cacheKey(in: 2), .playlists)
+    XCTAssertEqual(AlbumViewModel.Library.starredSongs.cacheKey(in: 2), .starredSongs)
+  }
+
   /// A song downloaded with a playlist keeps its own album; a record from
   /// before model 6 only knows the collection.
   func testDownloadedSongKeepsItsAlbum() {
