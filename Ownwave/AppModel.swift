@@ -28,6 +28,8 @@ final class AppModel: ObservableObject {
   private init() {
     PlayQueueSync.shared.attach(player)
     PlaylistSync.shared.attach(player)
+    // Downloaded songs get their lyrics; the watch and the car show none.
+    LyricsStore.shared.start()
     // A new song may change the albums played last, which Home and the
     // widgets show.
     songChange = player.$activeQueueIdx.combineLatest(player.$queue)

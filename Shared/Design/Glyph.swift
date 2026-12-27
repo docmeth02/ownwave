@@ -15,6 +15,8 @@ enum Glyph {
   /// Marks a playlist the server builds from rules.
   static let smartPlaylist = "line.3.horizontal.decrease"
   static let radio = "dot.radiowaves.up.forward"
+  /// Shows and hides a song's lyrics.
+  static let lyrics = "music.microphone"
 }
 
 /// A boosted song wears the star of the rating it has, an avoided one the

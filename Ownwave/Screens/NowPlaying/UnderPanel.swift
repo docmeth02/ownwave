@@ -55,15 +55,10 @@ struct UnderPanel: View {
 
   private var header: some View {
     VStack(spacing: 8) {
-      Capsule()
-        .fill(palette.secondary.opacity(0.45))
-        .frame(width: 40, height: 5)
-      HStack(alignment: .firstTextBaseline) { PanelTitle(detail: summary) }
+      PanelHandle()
+      HStack(alignment: .firstTextBaseline) { PanelTitle(title: "Up Next", detail: summary) }
     }
-    .padding(.top, 10)
-    .padding(.horizontal, UpNextPanel.margin)
-    .padding(.bottom, 6)
-    .contentShape(Rectangle())
+    .panelHeader()
     .onTapGesture { show(!isOpen) }
     .gesture(pull)
     .tourAnchor(.peek)
@@ -98,27 +93,30 @@ struct UnderPanel: View {
     .padding(.bottom, 8)
   }
 
-  private var pull: some Gesture {
-    DragGesture(minimumDistance: 10).onEnded { value in
-      let pulled = -value.translation.height
-      if pulled > NowPlayingView.threshold / 2 {
-        show(true)
-      } else if pulled < -NowPlayingView.threshold / 2 {
-        show(false)
-      }
-    }
+  private var pull: some Gesture { UpNextPanel.pull(show) }
+}
+
+/// The bar on top of a panel that a pull down closes.
+struct PanelHandle: View {
+  @Environment(\.palette) private var palette
+
+  var body: some View {
+    Capsule()
+      .fill(palette.secondary.opacity(0.45))
+      .frame(width: 40, height: 5)
   }
 }
 
-/// "Up Next" and a line about the queue, spread across an Up Next panel's
-/// title row; the row brings its alignment and what follows them.
+/// "Up Next" or "Lyrics" and a line about what the panel shows, spread
+/// across its title row; the row brings its alignment and what follows them.
 struct PanelTitle: View {
+  let title: String
   let detail: String
 
   @Environment(\.palette) private var palette
 
   var body: some View {
-    Text("Up Next").font(.sectionTitle)
+    Text(title).font(.sectionTitle)
     Spacer(minLength: 8)
     Text(detail).font(.meta).foregroundStyle(palette.secondary).lineLimit(1)
   }
@@ -128,6 +126,18 @@ struct PanelTitle: View {
 enum UpNextPanel {
   /// The side margin, for the panel's header and its list.
   static let margin: CGFloat = 20
+
+  /// A pull on a panel's header: up opens it, down closes it.
+  static func pull(_ show: @escaping (_ open: Bool) -> Void) -> some Gesture {
+    DragGesture(minimumDistance: 10).onEnded { value in
+      let pulled = -value.translation.height
+      if pulled > NowPlayingView.threshold / 2 {
+        show(true)
+      } else if pulled < -NowPlayingView.threshold / 2 {
+        show(false)
+      }
+    }
+  }
 
   /// The list's insets, under the panel's header.
   static func listInsets(top: CGFloat) -> EdgeInsets {
@@ -152,4 +162,13 @@ private struct UpNextPanelGlass: ViewModifier {
 
 extension View {
   func upNextPanel() -> some View { modifier(UpNextPanelGlass()) }
+
+  /// The room around a panel's handle and title row, all of which takes
+  /// the header's pull.
+  func panelHeader() -> some View {
+    padding(.top, 10)
+      .padding(.horizontal, UpNextPanel.margin)
+      .padding(.bottom, 6)
+      .contentShape(Rectangle())
+  }
 }

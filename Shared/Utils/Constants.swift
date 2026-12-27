@@ -37,6 +37,7 @@ enum API {
     static let getPlayQueueByIndex = "/rest/getPlayQueueByIndex"
     static let createPlaylist = "/rest/createPlaylist"
     static let updatePlaylist = "/rest/updatePlaylist"
+    static let getLyricsBySongId = "/rest/getLyricsBySongId"
   }
 }
 

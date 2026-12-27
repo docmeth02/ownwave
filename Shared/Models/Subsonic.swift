@@ -119,6 +119,48 @@ struct Starred2: SubsonicResponseData {
   }
 }
 
+/// The getLyricsBySongId payload: a song's lyrics in each form the server
+/// has. Times are milliseconds; `cueLine`, `kind` and a line's `end` come
+/// only when asked for with `enhanced`.
+struct LyricsList: SubsonicResponseData {
+  static let key = "lyricsList"
+
+  struct Entry: Decodable {
+    struct Line: Decodable {
+      let value: String
+      var start: Double?
+      var end: Double?
+    }
+
+    /// A word or syllable: when it is sung and which bytes of its cue
+    /// line's text it is, both ends counted.
+    struct Cue: Decodable {
+      let start: Double
+      var end: Double?
+      let byteStart: Int
+      let byteEnd: Int
+    }
+
+    /// The word times of the line at `index`, for one of its voices.
+    struct CueLine: Decodable {
+      let index: Int
+      let value: String
+      let cue: [Cue]
+    }
+
+    let synced: Bool
+    /// "main" (also when absent), "translation" or "pronunciation".
+    var kind: String?
+    /// Positive shows the lyrics sooner.
+    var offset: Double?
+    let line: [Line]
+    var cueLine: [CueLine]?
+  }
+
+  /// Absent for a song without lyrics.
+  let structuredLyrics: [Entry]?
+}
+
 /// The ids of the account's liked albums and artists.
 struct StarredCollections: Codable {
   let albums: [String]

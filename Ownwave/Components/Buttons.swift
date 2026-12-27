@@ -64,7 +64,7 @@ struct CircleButtonStyle: ButtonStyle {
   }
 }
 
-/// A 40 pt round glass button: the chevrons and the song's •••.
+/// A 40 pt round glass button: the chevrons, the lyrics and the song's •••.
 struct GlassCircle: View {
   let systemImage: String
   let action: () -> Void
@@ -84,6 +84,12 @@ extension View {
   /// The 40 pt round glass of `GlassCircle` and the AirPlay button.
   func glassCircle() -> some View {
     frame(width: 40, height: 40).glassEffect(.regular.interactive(), in: Circle())
+  }
+
+  /// Takes touches up to `length` beyond those edges, without taking the
+  /// room: for a small target that must not move what lies around it.
+  func reach(_ edges: Edge.Set = .all, _ length: CGFloat = 8) -> some View {
+    padding(edges, length).contentShape(Rectangle()).padding(edges, -length)
   }
 }
 

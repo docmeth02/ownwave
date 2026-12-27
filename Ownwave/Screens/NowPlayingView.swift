@@ -12,7 +12,8 @@ import SwiftUI
 /// scrolls on its own, and pulling down at its top returns to the player
 /// through the system's own bounce. A wide window shows Up Next in a panel
 /// beside the player, a tall regular one in a panel under it that opens over
-/// the player's lower part.
+/// the player's lower part. The lyrics take the cover's place in a narrow
+/// window and lie over the Up Next panel in a wide one.
 struct NowPlayingView: View {
   @EnvironmentObject private var scene: SceneModel
   @EnvironmentObject private var player: PlayerViewModel
@@ -22,6 +23,8 @@ struct NowPlayingView: View {
   /// A drag commits once its damped distance passes this, about 165 pt of
   /// finger travel; the pull at Up Next's top uses it too.
   static let threshold: CGFloat = 70
+  /// How Up Next and the lyrics open and close.
+  static let turn = Animation.smooth(duration: 0.5)
 
   @State private var shades: CoverShades?
   /// The damped drag on the player; positive toward the queue. A gesture
@@ -33,6 +36,9 @@ struct NowPlayingView: View {
   @State private var panelHeight: CGFloat = 0
 
   private var albumId: String { player.nowPlayingAlbumId }
+
+  /// A station has no lyrics.
+  private var showsLyrics: Bool { scene.showsLyrics && !player.isLiveRadio }
 
   /// Where Up Next goes, from the window's size alone.
   private enum Arrangement {
@@ -74,6 +80,7 @@ struct NowPlayingView: View {
         .onChange(of: player.isLiveRadio) { if $1 { scene.showsQueue = false } }
         #if DEBUG
           .task { await runDebugUpNext { show(queue: true) } }
+          .task { await runDebugLyrics(in: scene) }
         #endif
       }
     }
@@ -122,7 +129,10 @@ struct NowPlayingView: View {
     VStack(spacing: 0) {
       PlayerPage(
         song: song, tint: tint,
-        style: .page(isPastPeek: drag > Self.threshold, showQueue: { show(queue: true) }),
+        style: .page(
+          // Behind the queue's page they would go on asking and redrawing.
+          isPastPeek: drag > Self.threshold, showsLyrics: showsLyrics && !scene.showsQueue,
+          showQueue: { show(queue: true) }),
         close: { dismiss() }
       )
       .padding(.top, insets.top)
@@ -148,7 +158,7 @@ struct NowPlayingView: View {
   }
 
   /// The design's 440 pt player column beside the Up Next panel, which holds
-  /// AirPlay and the song's menu.
+  /// the lyrics button, AirPlay and the song's menu.
   private func beside(_ song: QueueEntity) -> some View {
     HStack(spacing: 44) {
       PlayerPage(song: song, tint: tint, style: .column, close: { dismiss() })
@@ -157,9 +167,8 @@ struct NowPlayingView: View {
         .gesture(closeDrag)
       VStack(spacing: 0) {
         HStack(spacing: 8) {
-          PanelTitle(detail: player.upNextSource)
-          RoutePicker()
-          SongMenu(song: song)
+          PanelTitle(title: "Up Next", detail: player.upNextSource)
+          panelActions(song)
         }
         .padding(.horizontal, UpNextPanel.margin)
         .padding(.top, 16)
@@ -169,6 +178,13 @@ struct NowPlayingView: View {
           close: nil)
       }
       .upNextPanel()
+      .opacity(showsLyrics ? 0 : 1)
+      .accessibilityHidden(showsLyrics)
+      .overlay {
+        if showsLyrics {
+          LyricsPanel(song: song, close: hideLyrics) { panelActions(song) }
+        }
+      }
     }
     .padding(.leading, 56)
     .padding(.trailing, 24)
@@ -177,35 +193,52 @@ struct NowPlayingView: View {
     .ignoresSafeArea(.container, edges: .bottom)
   }
 
+  @ViewBuilder private func panelActions(_ song: QueueEntity) -> some View {
+    LyricsButton(tint: tint)
+    RoutePicker()
+    SongMenu(song: song)
+  }
+
   /// The player over the Up Next panel, which shows the next songs and opens
   /// into the queue over the player's lower part. A station shows the player
   /// alone.
   private func under(_ song: QueueEntity, height: CGFloat) -> some View {
     let hasQueue = !player.isLiveRadio
+    let isOpen = scene.showsQueue || showsLyrics
+    // Open, a panel leaves the header and the cover's upper part in view.
+    let openHeight = height * 0.62
     return PlayerPage(song: song, tint: tint, style: .wide, close: { dismiss() })
       .padding(.horizontal, 40)
       .padding(.top, 10)
       // Clear of the closed panel, which the cover shrinks for.
       .padding(.bottom, hasQueue ? panelHeight + 40 : 24)
-      // Dimmed under the open queue, its controls take no touch.
-      .accessibilityHidden(scene.showsQueue)
+      // Dimmed under the open panel, its controls take no touch.
+      .accessibilityHidden(isOpen)
       .contentShape(Rectangle())
       .gesture(playerDrag)
       .overlay {
-        if scene.showsQueue {
+        if isOpen {
           Color.black.opacity(0.3)
             .ignoresSafeArea()
-            .onTapGesture { show(queue: false) }
+            .onTapGesture { showsLyrics ? hideLyrics() : show(queue: false) }
             .transition(.opacity)
         }
       }
       .overlay(alignment: .bottom) {
         if hasQueue {
-          // Open, it leaves the header and the cover's upper part in view.
-          UnderPanel(
-            tint: tint, backdrop: backdropTop, isOpen: scene.showsQueue,
-            openHeight: height * 0.62, closedHeight: $panelHeight, show: show(queue:)
-          )
+          ZStack(alignment: .bottom) {
+            UnderPanel(
+              tint: tint, backdrop: backdropTop, isOpen: scene.showsQueue,
+              openHeight: openHeight, closedHeight: $panelHeight, show: show(queue:)
+            )
+            // Hidden, not gone: the player keeps clear of its height.
+            .opacity(showsLyrics ? 0 : 1)
+            .accessibilityHidden(showsLyrics)
+            if showsLyrics {
+              LyricsPanel(song: song, close: hideLyrics) {}
+                .frame(height: openHeight)
+            }
+          }
           .padding(.horizontal, 24)
           .padding(.bottom, 24)
           .ignoresSafeArea(.container, edges: .bottom)
@@ -240,7 +273,11 @@ struct NowPlayingView: View {
   }
 
   private func show(queue: Bool) {
-    withAnimation(.smooth(duration: 0.5)) { scene.showsQueue = queue }
+    withAnimation(Self.turn) { scene.showsQueue = queue }
+  }
+
+  private func hideLyrics() {
+    scene.show(lyrics: false)
   }
 
   /// The design's resistance: the farther the finger, the less the player
@@ -258,9 +295,10 @@ struct NowPlayingView: View {
 /// add the volume slider where there is room.
 private struct PlayerPage: View {
   enum Style {
-    /// The pager's first page, which ends in a peek at Up Next.
-    case page(isPastPeek: Bool, showQueue: () -> Void)
-    /// A column beside the Up Next panel, which holds AirPlay and the menu.
+    /// The pager's first page, which ends in a peek at Up Next and shows the
+    /// lyrics in the cover's place.
+    case page(isPastPeek: Bool, showsLyrics: Bool, showQueue: () -> Void)
+    /// A column beside the Up Next panel, which holds the header's actions.
     case column
     /// The width of a regular window, over the Up Next panel.
     case wide
@@ -289,7 +327,7 @@ private struct PlayerPage: View {
 
   var body: some View {
     switch style {
-    case .page(let isPastPeek, let showQueue):
+    case .page(let isPastPeek, _, let showQueue):
       VStack(spacing: 16) {
         header
         parts
@@ -338,6 +376,13 @@ private struct PlayerPage: View {
       } action: {
         fitVolume(coverSide: $0)
       }
+      .opacity(showsLyrics ? 0 : 1)
+      .accessibilityHidden(showsLyrics)
+      .overlay {
+        if showsLyrics {
+          LyricsView(songId: song.id ?? "", font: .lyrics).id(song.objectID)
+        }
+      }
     titleRow
     if player.isLiveRadio {
       Text("Live")
@@ -359,14 +404,15 @@ private struct PlayerPage: View {
     if showsVolume { VolumeSlider() }
   }
 
-  /// A station is neither queued nor liked like a song, so it has no •••
-  /// and AirPlay takes its place. On the page, with both, a clear slot on
-  /// the left keeps the pill centred; elsewhere the pill follows the chevron.
+  /// A station is neither queued nor liked like a song, so it has no lyrics
+  /// and no •••, and AirPlay takes its place. On the page the lyrics button
+  /// sits on the left, which keeps the pill centred; elsewhere the pill
+  /// follows the chevron.
   private var header: some View {
     HStack(spacing: 8) {
       GlassCircle(systemImage: "chevron.down", action: close)
       if isPage {
-        if !player.isLiveRadio { Color.clear.frame(width: 40, height: 40) }
+        if !player.isLiveRadio { LyricsButton(tint: tint) }
         Spacer(minLength: 0)
         source
       } else {
@@ -374,6 +420,7 @@ private struct PlayerPage: View {
       }
       Spacer(minLength: 0)
       if hasActions {
+        if !isPage, !player.isLiveRadio { LyricsButton(tint: tint) }
         RoutePicker()
         if !player.isLiveRadio { SongMenu(song: song) }
       }
@@ -384,7 +431,11 @@ private struct PlayerPage: View {
     if case .page = style { true } else { false }
   }
 
-  /// Beside the queue, its panel has AirPlay and the menu.
+  private var showsLyrics: Bool {
+    if case .page(_, let showsLyrics, _) = style { showsLyrics } else { false }
+  }
+
+  /// Beside the queue, its panel has the lyrics button, AirPlay and the menu.
   private var hasActions: Bool {
     if case .column = style { false } else { true }
   }

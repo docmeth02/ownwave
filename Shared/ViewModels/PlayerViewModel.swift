@@ -50,6 +50,15 @@ class PlayerViewModel: ObservableObject {
     get { clock.progress }
     set { clock.progress = newValue }
   }
+  /// The song's position in seconds, read from the player itself: the clock
+  /// ticks once a second, too coarse for a lyric's words. An item that has
+  /// not played yet still reports its own start, not the song's position.
+  var position: Double {
+    guard let attached, attached.hasPlayed, let time = player?.currentTime(), time.isNumeric
+    else { return progress * totalDuration }
+    return attached.streamOffset + CMTimeGetSeconds(time)
+  }
+
   /// The now playing cover, resolved once per song rather than on every redraw.
   @Published var coverArt: String = ""
 

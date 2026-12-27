@@ -83,10 +83,15 @@ class APIManager {
     return response
   }
 
+  /// `answersSlowly` is for a request the server passes on to other sites
+  /// before it answers, a song's lyrics: one left without an answer says
+  /// nothing about whether the server can be reached.
   func subsonicRequest<T: Decodable>(
-    endpoint: String, parameters: Parameters?
+    endpoint: String, parameters: Parameters?, answersSlowly: Bool = false
   ) async -> DataResponse<T, AFError> {
-    await subsonic(endpoint) { session.request($0, parameters: parameters) }
+    await subsonic(endpoint, answersSlowly: answersSlowly) {
+      session.request($0, parameters: parameters)
+    }
   }
 
   /// A Subsonic call whose parameters go in the body in the order `form`
@@ -101,7 +106,7 @@ class APIManager {
   }
 
   private func subsonic<T: Decodable>(
-    _ endpoint: String, request: (String) -> DataRequest
+    _ endpoint: String, answersSlowly: Bool = false, request: (String) -> DataRequest
   ) async -> DataResponse<T, AFError> {
     guard !UserDefaultsManager.serverBaseURL.isEmpty else { return Self.signedOut() }
     let authSession = AuthService.shared.sessionSnapshot()
@@ -113,8 +118,10 @@ class APIManager {
       .serializingDecodable(T.self, automaticallyCancelling: false).response
     Self.notifyIfSessionExpired(
       response: response.response, error: response.error, authSession: authSession)
-    ConnectivityMonitor.shared.record(
-      response: response.response, error: response.error?.underlyingError)
+    if !answersSlowly || response.response != nil {
+      ConnectivityMonitor.shared.record(
+        response: response.response, error: response.error?.underlyingError)
+    }
     return response
   }
 
