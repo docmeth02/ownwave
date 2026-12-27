@@ -30,12 +30,18 @@ import WatchKit
   @Published private(set) var normalizeVolumeFollowsPhone = false
   @Published private(set) var volumeBoostFollowsPhone = false
   @Published private(set) var normalizeModeFollowsPhone = false
+  /// The music library follows the iPhone's: sharing is on and both are
+  /// signed in to the same account.
+  @Published private(set) var musicLibraryFollowsPhone = false
   /// Play on iPhone.
   let handoff = HandoffSender(to: .iPhone)
   /// Takes handoffs from the phone; set by WatchContentView, which owns the
   /// player.
   var handoffHandler: HandoffReceiver?
   private var sending: [String: Int] = [:]
+  /// The music library the phone shared last, kept for a sign-in here: it
+  /// counts only for the phone's own account.
+  private var phoneLibrary: Link.LibraryChoice?
 
   private let session = WCSession.default
   let receiver = PhoneLinkReceiver()
@@ -79,6 +85,7 @@ import WatchKit
       PhoneLink.shared.forgetSends()
       PhoneLink.shared.handoff.cancel()
     }
+    SessionEvents.onLogin { PhoneLink.shared.followMusicLibrary() }
   }
 
   func isReceiving(collectionId: String) -> Bool {
@@ -159,6 +166,8 @@ import WatchKit
     normalizeVolumeFollowsPhone = false
     volumeBoostFollowsPhone = false
     normalizeModeFollowsPhone = false
+    phoneLibrary = nil
+    followMusicLibrary()
     forgetSends()
   }
 
@@ -216,11 +225,28 @@ import WatchKit
     // followed.
     normalizeModeFollowsPhone =
       phone.share && phone.normalizeMode.flatMap(Loudness.Mode.init) != nil
+    phoneLibrary = phone.share ? phone.musicLibrary : nil
+    followMusicLibrary()
     canHandOff = phone.handoff == true
     sending = phone.sending
     recountIncoming()
     publishState()
     return true
+  }
+
+  /// Takes the phone's music library when it is one of the account signed in
+  /// here; else the watch keeps its own choice.
+  private func followMusicLibrary() {
+    guard let choice = phoneLibrary, choice.account == AuthService.shared.accountKey else {
+      musicLibraryFollowsPhone = false
+      return
+    }
+    musicLibraryFollowsPhone = true
+    // Every write loads the lists again, and the phone sends its state for
+    // any change.
+    if choice.id != UserDefaultsManager.musicLibrary {
+      UserDefaultsManager.musicLibrary = choice.id
+    }
   }
 
   private func forgetSends() {

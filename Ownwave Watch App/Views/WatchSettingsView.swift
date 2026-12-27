@@ -7,6 +7,7 @@ import SwiftUI
 
 struct WatchSettingsView: View {
   @EnvironmentObject var authViewModel: AuthViewModel
+  @EnvironmentObject var albumViewModel: AlbumViewModel
   @EnvironmentObject var downloads: DownloadSession
   @ObservedObject private var connectivity = ConnectivityMonitor.shared
   @ObservedObject private var phone = PhoneLink.shared
@@ -28,6 +29,7 @@ struct WatchSettingsView: View {
   private var volumeBoost = UserDefaultsManager.volumeBoost
   @AppStorage(UserDefaultsKeys.normalizeMode)
   private var normalizeMode = UserDefaultsManager.normalizeMode
+  @AppStorage(UserDefaultsKeys.musicLibrary) private var musicLibrary = 0
   @AppStorage(UserDefaultsKeys.settingsFollowPhone)
   private var settingsFollowPhone = UserDefaultsManager.settingsFollowPhone
   @AppStorage(UserDefaultsKeys.streamCacheMaxSize)
@@ -48,10 +50,20 @@ struct WatchSettingsView: View {
   private static let modes = Loudness.Mode.allCases.map { ($0, $0.label) }
 
   var body: some View {
+    let libraries = albumViewModel.musicLibraryOptions
     List {
       server
         .padding(.vertical, 8)
-        .joinedRow(.alone)
+        .joinedRow(libraries.isEmpty ? .alone : .first)
+      if !libraries.isEmpty {
+        ChoiceRow(
+          title: "Library", systemImage: Glyph.musicLibrary, options: libraries,
+          selection: $musicLibrary
+        )
+        .joined(.last)
+        .disabled(phone.musicLibraryFollowsPhone)
+        .debugAnchor("musicLibrary")
+      }
 
       Section {
         Group {
@@ -185,6 +197,9 @@ struct WatchSettingsView: View {
       // The row on top, its section's footer under it.
       .modifier(DebugScroll(variable: "FLO_DEBUG_SETTINGS_SCROLL", position: .top))
     #endif
+    // Home asks too, but not once a library the iPhone names cut its load
+    // short.
+    .onAppear { albumViewModel.fetch(.musicLibraries) }
     .measuresStorage($storage, trigger: storageChanges)
     // Sent by Clear Downloads and by a download removed elsewhere.
     .onReceive(downloads.downloadsRemoved) { storageChanges += 1 }
@@ -289,8 +304,11 @@ struct WatchSettingsView: View {
       return
         "Keep Playing continues with a Smart Mix when the queue ends. Normalize volume plays songs equally loud, from their ReplayGain tags; Automatic keeps an album's loud and quiet songs while it plays in order, and Volume boost raises that level. Sync queue lets your iPhone continue it. Sync playlists brings their downloads up to date once a day. Cellular is used only without Wi-Fi or iPhone."
     }
-    // What an older iPhone does not share stays the watch's own.
+    // What an older iPhone does not share stays the watch's own, as does the
+    // library while the iPhone is signed in to another account.
+    let picksLibrary = !albumViewModel.musicLibraryOptions.isEmpty
     let own = [
+      phone.musicLibraryFollowsPhone || !picksLibrary ? nil : "Library",
       phone.normalizeVolumeFollowsPhone ? nil : "Normalize volume",
       phone.normalizeModeFollowsPhone ? nil : "Normalize by",
       phone.volumeBoostFollowsPhone ? nil : "Volume boost",
