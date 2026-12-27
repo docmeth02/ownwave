@@ -309,11 +309,13 @@ private struct PlayerPage: View {
   let style: Style
   let close: () -> Void
 
+  @EnvironmentObject private var app: AppModel
   @EnvironmentObject private var scene: SceneModel
   @EnvironmentObject private var player: PlayerViewModel
   @ObservedObject private var ratings = RatingStore.shared
   @ObservedObject private var mixes = RecommendationLog.shared
   @Environment(\.palette) private var palette
+  @Environment(\.openRoute) private var openRoute
 
   /// Whether the volume slider is under the controls; see `fitVolume`.
   @State private var showsVolume = false
@@ -444,9 +446,7 @@ private struct PlayerPage: View {
     HStack(spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
         Text(song.title).font(isPage ? .playerTitle : .heroTitle)
-        // One text cut at its tail, so a long album gives way before the
-        // artist does.
-        Text(song.shownAlbum.map { "\(song.artist) · \($0)" } ?? song.artist)
+        byline
           .font(.rowTitle.weight(.regular))
           .foregroundStyle(tint)
       }
@@ -454,6 +454,37 @@ private struct PlayerPage: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       if !player.isLiveRadio { heart }
     }
+  }
+
+  /// The artist and, where `shownAlbum` names one, the album. Each opens its
+  /// screen as the menu's Go to rows do; a station's artist and an album
+  /// without an id lead nowhere. The artist keeps its width, so a long album
+  /// gives way first.
+  @ViewBuilder private var byline: some View {
+    let target = MenuTarget.playing(song)
+    HStack(spacing: 0) {
+      if player.isLiveRadio {
+        Text(song.artist)
+      } else {
+        link(song.artist) { openRoute.artist(of: target, in: scene) }
+          .layoutPriority(1)
+      }
+      if let album = song.shownAlbum {
+        Text(" · ").accessibilityHidden(true)
+        if case .song(let playing, _, _, _) = target, target.offersAlbum(except: nil) {
+          link(album) { openRoute.album(of: playing, in: app.albums) }
+        } else {
+          Text(album)
+        }
+      }
+    }
+  }
+
+  /// A name in the byline as a button, which a finger finds above and below
+  /// its line too.
+  private func link(_ name: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) { Text(name).reach(.vertical) }
+      .buttonStyle(.plain)
   }
 
   private var heart: some View {
@@ -686,11 +717,7 @@ private struct SongMenu: View {
   var body: some View {
     Menu {
       if watch.canHandOff { playOnWatch }
-      ItemMenuItems(
-        target: .song(
-          Song(from: song), context: song.contextName ?? "", isFromPlaylist: song.isFromPlaylist
-        ),
-        addsQueue: true)
+      ItemMenuItems(target: .playing(song), addsQueue: true)
     } label: {
       GlassCircle.label("ellipsis")
     }

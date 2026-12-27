@@ -53,21 +53,12 @@ struct ItemMenuItems: View {
     Section {
       if case .song(let song, _, _, _) = target, target.offersAlbum(except: shownItemId) {
         Button("Go to Album", systemImage: Glyph.album) {
-          Task {
-            let album = await app.albums.album(
-              id: song.albumId, name: song.albumName, artist: song.artist)
-            openRoute(.album(album))
-          }
+          openRoute.album(of: song, in: app.albums)
         }
       }
       if target.offersArtist(except: shownItemId) {
         Button("Go to Artist", systemImage: Glyph.artist) {
-          Task {
-            guard let artist = await target.artistToOpen() else {
-              return scene.show(MenuActions.artistNotFound)
-            }
-            openRoute(.artist(artist))
-          }
+          openRoute.artist(of: target, in: scene)
         }
       }
       if target.canRate {
@@ -199,6 +190,28 @@ struct ItemMenuItems: View {
       Task {
         if let text = await actions.perform(action, on: target) { scene.show(text) }
       }
+    }
+  }
+}
+
+/// Go to Album and Go to Artist, for the item menu and for the artist and
+/// album under Now Playing's title.
+extension EnvironmentAction<Route> {
+  /// Opens the song's album.
+  @MainActor func album(of song: Song, in albums: AlbumViewModel) {
+    Task {
+      self(.album(await albums.album(id: song.albumId, name: song.albumName, artist: song.artist)))
+    }
+  }
+
+  /// Opens the artist of a song or an album, or says in `scene`'s window
+  /// that the library does not know them.
+  @MainActor func artist(of target: MenuTarget, in scene: SceneModel) {
+    Task {
+      guard let artist = await target.artistToOpen() else {
+        return scene.show(MenuActions.artistNotFound)
+      }
+      self(.artist(artist))
     }
   }
 }
