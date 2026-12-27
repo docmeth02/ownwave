@@ -599,7 +599,7 @@ class AlbumViewModel: ObservableObject {
   /// loaded. That leaves the list's state alone, so its Library screen still
   /// asks the server. While the server answers, a list with no copy at all
   /// is asked for, and the artists are cached for Siri; the music libraries,
-  /// which have no screen to ask for them, whenever their list has aged.
+  /// which have no list of their own on a screen, whenever theirs has aged.
   /// False after a logout meanwhile, or the choice of another music library.
   @MainActor func loadHomeLists() async -> Bool {
     let epoch = AuthService.shared.sessionEpoch

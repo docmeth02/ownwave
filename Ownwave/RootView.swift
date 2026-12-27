@@ -137,6 +137,9 @@ struct AppTabs: View {
   @SceneStorage("libraryChip") var libraryChip = LibraryChip.albums
   @AppStorage(TourStep.seenKey) private var tourSeen = false
   @AppStorage(PlaylistOrder.storageKey) private var playlistOrder = PlaylistOrder.initial
+  @AppStorage(UserDefaultsKeys.musicLibrary) private var musicLibrary = 0
+  /// The sidebar's pick among the music libraries is open.
+  @State private var asksMusicLibrary = false
   // The last sort, so a redraw sorts again only when the list or order changed.
   @State private var playlistSort = SortMemo<PlaylistOrder>()
   // The mini player joins a turn after the tabs appear. Tabs that a window
@@ -205,6 +208,13 @@ struct AppTabs: View {
           }
         }
       }
+      .sectionActions {
+        // Named after the music library chosen, for an account with more
+        // than one. A button, as New Playlist below.
+        if let chosen = albums.musicLibraryOptions.first(where: { $0.0 == musicLibrary }) {
+          Button(chosen.1, systemImage: Glyph.musicLibrary) { asksMusicLibrary = true }
+        }
+      }
       .hidden(!isRegular)
       Tab("Search", systemImage: "magnifyingglass", value: .search, role: Self.searchRole) {
         stack(.search) { SearchView(opensOnAlbums: $searchOpensOnAlbums) }
@@ -250,6 +260,12 @@ struct AppTabs: View {
     .sheet(item: $scene.editing) { editorSheet($0) }
     .playlistPicker(isOnTop: !scene.isNowPlayingPresented)
     .playlistPrompts()
+    .alert("Library", isPresented: $asksMusicLibrary) {
+      ForEach(albums.musicLibraryOptions, id: \.0) { option in
+        Button(option.1) { musicLibrary = option.0 }
+      }
+      Button("Cancel", role: .cancel) {}
+    }
     // Outside the cover, so Now Playing's menu gets it too.
     .environment(\.openRoute, EnvironmentAction(push))
     .onOpenURL(perform: open)

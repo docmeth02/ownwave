@@ -18,6 +18,8 @@
   // Also without a mix: FLO_DEBUG_PAUSE_AFTER=<s> pauses a song playing once
   // it was heard that long; FLO_DEBUG_QUEUE_SYNC=on|off sets "Sync queue",
   // =adopt|dismiss also takes or turns down the first offer.
+  // FLO_DEBUG_MUSIC_LIBRARY=<id>[:<s>] chooses that music library, 0 for all,
+  // <s> seconds after launch, as a pick in Settings does.
   // FLO_DEBUG_STALL=<s> treats the remote item as stalled <s> seconds after the
   // mix started (the simulator never stalls); FLO_DEBUG_STALL=<s>:offline
   // enters the connection wait instead.
@@ -27,6 +29,15 @@
       if let kbps = env["FLO_DEBUG_BITRATE"] {
         UserDefaultsManager.maxBitRate = kbps
         debugLog("max bitrate set to \(kbps)")
+      }
+      if let library = env["FLO_DEBUG_MUSIC_LIBRARY"]?.split(separator: ":"),
+        let id = library.first.flatMap({ Int($0) })
+      {
+        let delay = library.dropFirst().first.flatMap { Double($0) } ?? 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+          UserDefaultsManager.musicLibrary = id > 0 ? id : nil
+          debugLog("music library set to \(id > 0 ? "\(id)" : "all")")
+        }
       }
       if let rate = env["FLO_DEBUG_RATE"]?.split(separator: ":"), rate.count == 2,
         let rating = Int(rate[1])
