@@ -16,7 +16,7 @@ Now Playing shows the lyrics too, and they follow the song, word by word where y
 
 ![Home, an album, Up Next and the library on the watch](docs/images/watch.png)
 
-**Try it.** There is a [public TestFlight](https://testflight.apple.com/join/RUZva8eK). The Mac build is in it today; the build for iPhone, iPad and Apple Watch is still with Apple for review and shows up there as soon as it is through. The Mac app is also on the [releases page](https://github.com/docmeth02/ownwave/releases), signed and notarized. You need Navidrome 0.64 or newer and iOS, iPadOS or macOS 26, or watchOS 10. Something broken? Open an issue and attach the log from Settings > Diagnostics.
+**Try it.** There is a [public TestFlight](https://testflight.apple.com/join/RUZva8eK) for iPhone, iPad, Apple Watch and the Mac. The Mac app is also on the [releases page](https://github.com/docmeth02/ownwave/releases), signed and notarized. You need Navidrome 0.64 or newer and iOS, iPadOS or macOS 26, or watchOS 10. Something broken? Open an issue and attach the log from Settings > Diagnostics.
 
 **Build it.** Open `Ownwave.xcodeproj` in Xcode 27 and run the "Ownwave" scheme, which brings the watch app and the widgets along. CarPlay and the widgets' App Group need their entitlements on your own developer team.
 
